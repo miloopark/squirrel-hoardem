@@ -1,7 +1,7 @@
 import type { Card } from './cards';
 import type { HandValue } from './hand';
 import type { MatchScore } from './match';
-import { type Pick, isValidPick } from './pick';
+import { type TilePick, isValidPick } from './pick';
 import type { Seat } from './set';
 
 /**
@@ -14,7 +14,7 @@ export type ClientMessage =
   | { t: 'queue.join' }
   | { t: 'queue.leave' }
   /** The player's two tiles for a set, by tile number 0 to 15. */
-  | { t: 'pick.lock'; set: number; tiles: Pick }
+  | { t: 'pick.lock'; set: number; tiles: TilePick }
   /** `sent` is the browser's own clock; the server echoes it back so the browser can measure the round trip. */
   | { t: 'ping'; sent: number };
 
@@ -50,11 +50,11 @@ export type ServerMessage = { now: number } & (
       set: number;
       grid: Card[];
       shared: Card[];
-      picks: Record<Seat, Pick>;
+      picks: Record<Seat, TilePick>;
       hands: Record<Seat, HandValue>;
       winner: Seat | null;
       reason: 'hand' | 'speed' | 'dead-heat';
-      best: Pick;
+      best: TilePick;
       score: MatchScore;
     }
   | { t: 'match.end'; winner: Seat; rating: Change; streak: Change }

@@ -23,6 +23,7 @@ const TILES_PER_ROW = 4;
 
 /** The level that gives a player of this rating a fair game: 4 at 800 and below, 7 at 1,000, 14 at 1,400 and above. */
 export function houseLevel(rating: number): number {
+  if (Number.isNaN(rating)) return HOUSE_MIN_LEVEL;
   const level = HOUSE_MIN_LEVEL + Math.floor((rating - LOWEST_RATING) / RATING_PER_LEVEL);
   return Math.max(HOUSE_MIN_LEVEL, Math.min(HOUSE_MAX_LEVEL, level));
 }

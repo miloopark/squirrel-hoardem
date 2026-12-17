@@ -39,6 +39,12 @@ describe('houseLevel', () => {
     expect(houseLevel(2400)).toBe(14);
   });
 
+  it('falls back to the lowest level when the rating is not a real number', () => {
+    expect(houseLevel(Number.NaN)).toBe(HOUSE_MIN_LEVEL);
+    expect(houseLevel(Number.POSITIVE_INFINITY)).toBe(HOUSE_MAX_LEVEL);
+    expect(houseLevel(Number.NEGATIVE_INFINITY)).toBe(HOUSE_MIN_LEVEL);
+  });
+
   it('never falls as rating rises and never gives a fraction', () => {
     let previous = HOUSE_MIN_LEVEL;
     for (let rating = 0; rating <= 2500; rating += 7) {

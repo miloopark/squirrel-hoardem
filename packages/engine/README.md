@@ -21,7 +21,7 @@ Nothing in here reads the clock, touches the network or calls a random generator
 | `src/hand.ts` | `evaluateHand`, `describeHand` |
 | `src/rng.ts` | `Rng`, `seededRng`, `cryptoRng` |
 | `src/deal.ts` | `dealSet` |
-| `src/pick.ts` | `isValidPick`, `scorePick`, `bestPick`, `completePick` |
+| `src/pick.ts` | `TilePick`, `isValidPick`, `scorePick`, `bestPick`, `completePick` |
 | `src/rules.ts` | `Rules`, `DEFAULT_RULES` |
 | `src/set.ts` | `resolveSet` |
 | `src/match.ts` | `newScore`, `applySet`, `matchWinner`, `PHASES`, `phaseMs` |

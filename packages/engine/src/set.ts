@@ -1,6 +1,6 @@
 import type { Deal } from './deal';
 import type { HandValue } from './hand';
-import { type Pick, bestPick, scorePick } from './pick';
+import { type TilePick, bestPick, scorePick } from './pick';
 import type { Rules } from './rules';
 
 /** The two players in a match. The server decides who is which. */
@@ -8,7 +8,7 @@ export type Seat = 'a' | 'b';
 
 /** A player's final answer for a set. */
 export interface Lock {
-  pick: Pick;
+  pick: TilePick;
   /** Milliseconds from the start of the pick window to the moment the server received the lock. */
   lockMs: number;
 }
@@ -20,7 +20,7 @@ export interface SetResult {
   reason: 'hand' | 'speed' | 'dead-heat';
   hands: Record<Seat, HandValue>;
   /** The strongest pick the set allowed, to show players what they missed. */
-  best: { pick: Pick; hand: HandValue };
+  best: { pick: TilePick; hand: HandValue };
 }
 
 /**
