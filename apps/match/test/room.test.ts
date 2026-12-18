@@ -1,6 +1,6 @@
 import { type ClientMessage, type Rng, type Seat, type ServerMessage, type TilePick, bestPick, isValidPick, scorePick, seededRng } from '@hoardem/engine';
 import { describe, expect, it } from 'vitest';
-import { ROOM_IDLE_MS, type RoomEvent, type RoomState, createRoom, step } from '../src/room';
+import { LADDER_DONE_MS, LADDER_JOIN_MS, LADDER_MEMORIZE_MS, ROOM_IDLE_MS, type RoomEvent, type RoomState, createRoom, step } from '../src/room';
 
 type Of<T extends ServerMessage['t']> = Extract<ServerMessage, { t: T }>;
 
@@ -394,5 +394,110 @@ describe('housekeeping', () => {
     const all = [...t.sent.a, ...t.sent.b];
     expect(all.length).toBeGreaterThan(8);
     expect(all.every((message) => Number.isFinite(message.now))).toBe(true);
+  });
+});
+
+describe('a ladder room', () => {
+  const ANN = { pid: 'ann', name: 'ann', look: 1 };
+  const BOB = { pid: 'bob', name: 'bob', look: 1 };
+  /** A room as the lobby makes it: both players seated, neither connected yet. */
+  const ladder = () => {
+    const t = new Table();
+    t.state = createRoom('0b6f1c1e-7c1d-4f0a-9d53-3f8f2a6f5e10', LADDER_MEMORIZE_MS, t.now, { a: ANN, b: BOB, joinMs: LADDER_JOIN_MS });
+    t.alarmAt = t.state.expiresAt;
+    return t;
+  };
+  const finished = () => {
+    const t = ladder();
+    t.join('ann');
+    t.join('bob');
+    t.tick(); // cards face up
+    t.tick(); // cards buried
+    t.playSet('a');
+    t.toNextPick();
+    t.playSet('a');
+    t.tick(); // reveal ends, match over
+    return t;
+  };
+
+  it('starts with both players seated, nobody connected, and a deadline to arrive', () => {
+    const t = ladder();
+    expect(t.state.mode).toBe('ladder');
+    expect(t.state.seats).toEqual({ a: { ...ANN, connected: false }, b: { ...BOB, connected: false } });
+    expect(t.state.rules.memorizeMs).toBe(LADDER_MEMORIZE_MS);
+    expect(t.state.expiresAt).toBe(t.now + LADDER_JOIN_MS);
+  });
+
+  it('tells the first to arrive who the rival is, and does not move the deadline', () => {
+    const t = ladder();
+    const deadline = t.state.expiresAt;
+    t.wait(2000);
+    t.join('bob');
+    expect(t.last('b', 'room.joined')).toMatchObject({ seat: 'b', rival: { name: 'ann', look: 1 }, rivalConnected: false });
+    expect(t.state.phase).toBe('waiting');
+    expect(t.state.expiresAt).toBe(deadline);
+    expect(t.alarmAt).toBe(deadline);
+  });
+
+  it('starts set 1 once both have arrived', () => {
+    const t = ladder();
+    t.join('ann');
+    t.join('bob');
+    expect(t.last('a', 'set.countdown').set).toBe(1);
+    expect(t.last('b', 'set.countdown').set).toBe(1);
+  });
+
+  it('refuses a stranger, whether or not the players have arrived', () => {
+    const t = ladder();
+    t.join('eve');
+    t.join('ann');
+    t.join('eve');
+    expect(t.rejected.map((r) => r.message)).toMatchObject([
+      { t: 'room.closed', reason: 'full' },
+      { t: 'room.closed', reason: 'full' },
+    ]);
+    expect(t.state.seats.b).toEqual({ ...BOB, connected: false });
+  });
+
+  it('closes when a player never arrives', () => {
+    const t = ladder();
+    t.join('ann');
+    t.tick();
+    expect(t.last('a', 'room.closed').reason).toBe('expired');
+    expect(t.state.phase).toBe('closed');
+    expect(t.alarmAt).toBeNull();
+  });
+
+  it('plays to the end of the match like any room', () => {
+    const t = finished();
+    expect(t.last('a', 'match.end')).toMatchObject({ winner: 'a', forfeit: false });
+    expect(t.last('b', 'match.end')).toMatchObject({ winner: 'a', forfeit: false });
+  });
+
+  it('ignores a rematch', () => {
+    const t = finished();
+    t.clear();
+    t.say('ann', { t: 'rematch' });
+    t.say('bob', { t: 'rematch' });
+    expect(t.count('a', 'room.rematch') + t.count('b', 'room.rematch')).toBe(0);
+    expect(t.count('a', 'set.countdown')).toBe(0);
+    expect(t.state.phase).toBe('over');
+  });
+
+  it('closes a minute after the match ends, even if a player comes back', () => {
+    const t = finished();
+    const closesAt = t.now + LADDER_DONE_MS;
+    expect(t.state.expiresAt).toBe(closesAt);
+    t.wait(5000);
+    t.leave('bob');
+    t.join('bob');
+    expect(t.state.expiresAt).toBe(closesAt);
+    expect(t.last('b', 'match.end').winner).toBe('a');
+  });
+});
+
+describe('a friend room', () => {
+  it('is what createRoom makes when no ladder players are given', () => {
+    expect(createRoom('KNRT', 5000, 0).mode).toBe('friend');
   });
 });

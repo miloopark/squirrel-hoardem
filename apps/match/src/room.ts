@@ -20,7 +20,9 @@ import {
 } from '@hoardem/engine';
 
 /**
- * A friend room as a state machine. `step` takes the room as it is, one thing
+ * A room as a state machine. A friend room is made empty and fills as players
+ * arrive with its code; a ladder room is made by the lobby for two players it
+ * has already paired. `step` takes the room as it is, one thing
  * that happened, and returns the room as it now is plus what to do about it.
  * It never reads the clock, never sends anything and never changes its input,
  * so the whole match can be tested without a server.
@@ -42,6 +44,8 @@ export type RoomPhase = 'waiting' | Phase | 'over' | 'closed';
 
 /** Everything about a room. Plain JSON, so it can be saved and loaded as is. */
 export interface RoomState {
+  /** friend: opened with a code, rematches allowed. ladder: made by the lobby for two named players. */
+  mode: 'friend' | 'ladder';
   code: string;
   rules: Rules;
   phase: RoomPhase;
@@ -79,6 +83,11 @@ export type RoomEffect =
   | { type: 'alarm'; at: number | null };
 
 export const ROOM_IDLE_MS = 10 * 60 * 1000;
+/** How long the two players of a ladder match have to arrive before it is called off. */
+export const LADDER_JOIN_MS = 15 * 1000;
+/** How long a finished ladder match stays, so a player who dropped at the end can still see the result. */
+export const LADDER_DONE_MS = 60 * 1000;
+export const LADDER_MEMORIZE_MS = 20 * 1000;
 export const MEMORIZE_CHOICES: readonly number[] = [5000, 10000, 20000];
 
 const SEATS: readonly Seat[] = ['a', 'b'];
@@ -87,15 +96,20 @@ const other = (seat: Seat): Seat => (seat === 'a' ? 'b' : 'a');
 /** A server message before it is stamped with the clock. */
 type Body = ServerMessage extends infer M ? (M extends { now: number } ? Omit<M, 'now'> : never) : never;
 
-export function createRoom(code: string, memorizeMs: number, now: number): RoomState {
+/**
+ * Without `ladder`, an empty friend room. With it, a ladder room whose two seats
+ * already belong to the paired players; nobody else can take one.
+ */
+export function createRoom(code: string, memorizeMs: number, now: number, ladder?: { a: PlayerInfo; b: PlayerInfo; joinMs: number }): RoomState {
   return {
+    mode: ladder ? 'ladder' : 'friend',
     code,
     rules: { ...DEFAULT_RULES, memorizeMs: MEMORIZE_CHOICES.includes(memorizeMs) ? memorizeMs : DEFAULT_RULES.memorizeMs },
     phase: 'waiting',
     phaseStartedAt: now,
     phaseEndsAt: null,
-    expiresAt: now + ROOM_IDLE_MS,
-    seats: { a: null, b: null },
+    expiresAt: now + (ladder ? ladder.joinMs : ROOM_IDLE_MS),
+    seats: ladder ? { a: { ...ladder.a, connected: false }, b: { ...ladder.b, connected: false } } : { a: null, b: null },
     score: newScore(),
     set: 0,
     deal: null,
@@ -121,6 +135,13 @@ export function step(input: RoomState, event: RoomEvent, rng: Rng): { state: Roo
   const cardOf = (seat: Seat): RivalCard | null => {
     const player = state.seats[seat];
     return player ? { name: player.name, look: player.look } : null;
+  };
+
+  const ladder = state.mode === 'ladder';
+  /** How long the room stays once nothing is timed. A ladder room still waiting for its players keeps its first deadline. */
+  const stayOpen = () => {
+    if (ladder && state.phase === 'waiting') return;
+    state.expiresAt = now + (ladder ? LADDER_DONE_MS : ROOM_IDLE_MS);
   };
 
   const startPhase = (phase: Phase) => {
@@ -162,7 +183,7 @@ export function step(input: RoomState, event: RoomEvent, rng: Rng): { state: Roo
     state.phase = 'over';
     state.phaseEndsAt = null;
     state.rematch = { a: false, b: false };
-    state.expiresAt = now + ROOM_IDLE_MS;
+    stayOpen();
     both({ t: 'match.end', winner: state.winner!, forfeit: state.forfeit });
   };
 
@@ -218,7 +239,7 @@ export function step(input: RoomState, event: RoomEvent, rng: Rng): { state: Roo
     } else {
       seat ??= state.seats.a ? 'b' : 'a';
       state.seats[seat] = { ...player, connected: true };
-      state.expiresAt = now + ROOM_IDLE_MS;
+      if (state.phase !== 'over') stayOpen();
       const rival = other(seat);
       send(seat, { t: 'room.joined', code: state.code, seat, rules: state.rules, rival: cardOf(rival), rivalConnected: connected(rival), score: state.score });
       if (state.seats[rival]) send(rival, { t: 'room.rival', rival: cardOf(seat), connected: true });
@@ -245,9 +266,9 @@ export function step(input: RoomState, event: RoomEvent, rng: Rng): { state: Roo
         if (state.locks.a && state.locks.b) resolve();
       }
     } else if (message.t === 'rematch') {
-      if (state.phase === 'over' && !state.rematch[seat]) {
+      if (!ladder && state.phase === 'over' && !state.rematch[seat]) {
         state.rematch[seat] = true;
-        state.expiresAt = now + ROOM_IDLE_MS;
+        stayOpen();
         both({ t: 'room.rematch', by: seat });
         if (state.rematch.a && state.rematch.b) {
           state.score = newScore();
