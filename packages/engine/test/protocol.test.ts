@@ -78,7 +78,8 @@ describe('server messages', () => {
     const now = 1_797_550_000_000;
     // if a message shape changes, this list stops compiling
     const match: ServerMessage[] = [
-      { t: 'match.found', now, matchId: 'm1', seat: 'a', rival: { name: 'maple_knight', look: 2, rating: 1012, streak: 3 }, house: false },
+      { t: 'match.found', now, matchId: 'm1', seat: 'a', rival: { name: 'maple_knight', look: 2, rating: 1012, streak: 3 } },
+      { t: 'queue.empty', now },
       { t: 'set.countdown', now, set: 1, startsAt: now + 3000 },
       { t: 'set.memorize', now, set: 1, grid: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], hideAt: now + 20000 },
       { t: 'set.pick', now, set: 1, shared: [16, 17, 18], lockBy: now + 20000, youLocked: false, rivalLocked: false },
@@ -92,7 +93,7 @@ describe('server messages', () => {
       { t: 'room.rematch', now, by: 'b' },
       { t: 'room.closed', now, reason: 'expired' },
     ];
-    expect(match.map((message) => message.t)).toEqual(['match.found', 'set.countdown', 'set.memorize', 'set.pick', 'set.rivalLocked', 'set.result', 'match.end', 'match.end', 'pong', 'room.joined', 'room.rival', 'room.rematch', 'room.closed']);
+    expect(match.map((message) => message.t)).toEqual(['match.found', 'queue.empty', 'set.countdown', 'set.memorize', 'set.pick', 'set.rivalLocked', 'set.result', 'match.end', 'match.end', 'pong', 'room.joined', 'room.rival', 'room.rematch', 'room.closed']);
     expect(match.every((message) => message.now === now)).toBe(true);
   });
 });

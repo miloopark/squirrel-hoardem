@@ -42,7 +42,10 @@ export interface Change {
  * draw its countdowns from the server's time instead of its own.
  */
 export type ServerMessage = { now: number } & (
-  | { t: 'match.found'; matchId: string; seat: Seat; rival: RivalCard; house: boolean }
+  /** The queue paired this player. The match is at /api/matches/<matchId>/ws. */
+  | { t: 'match.found'; matchId: string; seat: Seat; rival: RivalCard }
+  /** Nobody else is waiting. The browser plays the House instead, which scores nothing. */
+  | { t: 'queue.empty' }
   | { t: 'set.countdown'; set: number; startsAt: number }
   /** The only time the grid is sent before the reveal. */
   | { t: 'set.memorize'; set: number; grid: Card[]; hideAt: number }
