@@ -25,7 +25,7 @@ The game is at http://localhost:8787. Choose Play a friend, then open the link i
 | `src/origins.ts` | Which websites' pages may use the server: the site, the server's own pages and your own machine. |
 | `src/index.ts` | The Worker and the `MatchRoom` Durable Object: sockets, storage and the alarm that moves a room to its next phase. |
 | `public/` | The screens. `app.js` draws what the server sends; practice against the House runs in the browser with the same engine. `engine.js` is built from `packages/engine` when the server starts. `config.js` says where the match server is; empty means the address the page came from. `keys.js` names the Supabase project (public values). `account.js` is sign-in, the profile and the leaderboard; `supabase.js` is the Supabase library, bundled at build time from `client/`. |
-| `scripts/` | `npm run build:site` copies `public/` to `site/` with a `config.js` that names the match server, for a static host. |
+| `scripts/` | `npm run build:site` copies `public/` to `site/` with a `config.js` that names the match server, for a static host. `npm run art` draws the picture a shared link shows (`public/og.png`) and the site's icons from the game's own sprites; the output is committed, so run it again after changing `scripts/build-art.mjs`. |
 | `test/` | Unit tests for the room and the codes. They run with `npm test` from the root. |
 | `e2e/` | Checks against a running server. |
 

@@ -12,7 +12,7 @@ const rewrites = (vercel.rewrites ?? []).map(({ source, destination }) => ({
   pattern: new RegExp('^' + source.replace(/:[A-Za-z]+/g, '[^/]+') + '$'),
   destination,
 }));
-const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8' };
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.txt': 'text/plain; charset=utf-8', '.png': 'image/png', '.svg': 'image/svg+xml', '.ico': 'image/x-icon' };
 const port = Number(process.env.PORT ?? 3000);
 
 createServer(async (request, response) => {

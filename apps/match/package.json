@@ -10,6 +10,7 @@
     "build:client": "esbuild ../../packages/engine/src/index.ts --bundle --format=esm --outfile=public/engine.js --log-level=warning && esbuild client/supabase-entry.js --bundle --format=esm --minify --target=es2020 --outfile=public/supabase.js --log-level=warning",
     "build:site": "npm run build:client --silent && node scripts/build-site.mjs",
     "site": "node e2e/static-site.mjs",
+    "art": "node scripts/build-art.mjs",
     "supabase:local": "node ../../supabase/test/local-supabase.mjs",
     "e2e": "node e2e/friend-room.mjs",
     "e2e:queue": "node e2e/queue.mjs",
