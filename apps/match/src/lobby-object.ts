@@ -1,10 +1,16 @@
 import { DurableObject } from 'cloudflare:workers';
-import { type ServerMessage, parseClientMessage } from '@hoardem/engine';
+import { type RivalCard, type ServerMessage, parseClientMessage } from '@hoardem/engine';
 import { HOUSE_AFTER_MS, type LobbyEvent, type LobbyState, newLobby, stepLobby } from './lobby';
 import { matchRoomName, readPlayer, timeScale } from './player';
 import { LADDER_JOIN_MS, LADDER_MEMORIZE_MS, type PlayerInfo } from './room';
 
 const OPEN = 1;
+
+/** How a player is shown to their rival: name and squirrel, plus rating and streak if they are signed in. */
+function cardOf(player: PlayerInfo): RivalCard {
+  const standing = player.rating !== undefined && player.streak !== undefined ? { rating: player.rating, streak: player.streak } : {};
+  return { name: player.name, look: player.look, ...standing };
+}
 
 /** A server message before it is stamped with the clock. */
 type Body = ServerMessage extends infer M ? (M extends { now: number } ? Omit<M, 'now'> : never) : never;
@@ -89,7 +95,7 @@ export class Lobby extends DurableObject<Env> {
   }
 
   /** Makes a room with both players already seated, then tells each of them where it is. */
-  private async startMatch(a: PlayerInfo, b: PlayerInfo): Promise<void> {
+  private async startMatch(a: PlayerInfo, b: PlayerInfo, ranked: boolean): Promise<void> {
     const matchId = crypto.randomUUID();
     const joinMs = Math.round(LADDER_JOIN_MS * timeScale(this.env));
     const room = this.env.ROOM.get(this.env.ROOM.idFromName(matchRoomName(matchId)));
@@ -100,8 +106,8 @@ export class Lobby extends DurableObject<Env> {
       this.dismiss(b.pid, { t: 'queue.empty' });
       return;
     }
-    this.dismiss(a.pid, { t: 'match.found', matchId, seat: 'a', rival: { name: b.name, look: b.look } });
-    this.dismiss(b.pid, { t: 'match.found', matchId, seat: 'b', rival: { name: a.name, look: a.look } });
+    this.dismiss(a.pid, { t: 'match.found', matchId, seat: 'a', rival: cardOf(b), ranked });
+    this.dismiss(b.pid, { t: 'match.found', matchId, seat: 'b', rival: cardOf(a), ranked });
   }
 
   /** Runs one event through the state machine, saves the result, then does what it asked for. */
@@ -112,7 +118,7 @@ export class Lobby extends DurableObject<Env> {
     await this.ctx.storage.put('lobby', state);
 
     for (const effect of effects) {
-      if (effect.type === 'pair') await this.startMatch(effect.a, effect.b);
+      if (effect.type === 'pair') await this.startMatch(effect.a, effect.b, effect.ranked);
       else if (effect.type === 'empty') this.dismiss(effect.pid, { t: 'queue.empty' });
       else if (effect.at === null) await this.ctx.storage.deleteAlarm();
       else await this.ctx.storage.setAlarm(effect.at);

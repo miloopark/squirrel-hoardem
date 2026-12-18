@@ -12,6 +12,6 @@ describe('the package entry point', () => {
     expect(engine.DEFAULT_RULES.setsToWin).toBe(2);
     expect(engine.TILE_LETTERS).toBe('ABCDEFGHIJKLMNOP');
     expect(engine.PHASES).toHaveLength(4);
-    expect(engine.MAX_CLIENT_MESSAGE_LENGTH).toBe(1024);
+    expect(engine.MAX_CLIENT_MESSAGE_LENGTH).toBe(4096);
   });
 });
