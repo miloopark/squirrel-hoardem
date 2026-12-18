@@ -17,6 +17,10 @@
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["MatchRoom"] }],
   // Builds the browser's copy of the engine before every dev run and deploy.
   "build": { "command": "npm run build:client" },
-  // 1 is real time. The end-to-end test passes a smaller number to shorten every timer.
-  "vars": { "TIME_SCALE": "1" }
+  "vars": {
+    // 1 is real time. The end-to-end test passes a smaller number to shorten every timer.
+    "TIME_SCALE": "1",
+    // Websites whose pages may use this server. Its own pages and localhost are always allowed.
+    "ALLOWED_ORIGINS": "https://squirrelhoardem.com,https://www.squirrelhoardem.com"
+  }
 }

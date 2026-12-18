@@ -4,9 +4,29 @@
 //   npx wrangler dev --var TIME_SCALE:0.1      (in apps/match, in another terminal)
 //   node e2e/friend-room.mjs [http://127.0.0.1:8787]
 import assert from 'node:assert/strict';
+import http from 'node:http';
 
 const base = process.argv[2] ?? 'http://127.0.0.1:8787';
 const wsBase = base.replace(/^http/, 'ws');
+
+/** One plain HTTP request with full control of its headers, which fetch and WebSocket do not give. */
+function raw(method, path, headers = {}, body) {
+  return new Promise((resolve, reject) => {
+    const request = http.request(base + path, { method, headers }, (response) => {
+      response.resume();
+      resolve({ status: response.statusCode, headers: response.headers });
+    });
+    request.on('upgrade', (response, socket) => {
+      socket.destroy();
+      resolve({ status: response.statusCode, headers: response.headers });
+    });
+    request.on('error', reject);
+    request.end(body);
+  });
+}
+/** The opening request of a socket, optionally claiming to come from a page at `origin`. */
+const handshake = (path, origin) =>
+  raw('GET', path, { Connection: 'Upgrade', Upgrade: 'websocket', 'Sec-WebSocket-Version': '13', 'Sec-WebSocket-Key': 'c3F1aXJyZWwtaG9hcmRlbQ==', ...(origin ? { Origin: origin } : {}) });
 
 /** A socket client with an inbox it can wait on. */
 function connect(code, pid) {
@@ -55,6 +75,26 @@ function refused(path) {
 assert.equal(await refused('/api/rooms/AEIO/ws?pid=zed-0000-0000&name=zed&look=1'), true);
 assert.equal(await refused(`/api/rooms/${code}/ws?pid=x&name=a`), true);
 assert.equal(await refused(`/api/rooms/${code}/ws?pid=zed-0000-0000&name=${'z'.repeat(500)}&look=1`), true);
+
+// each refusal has its own status
+assert.equal((await handshake('/api/rooms/AEIO/ws?pid=zed-0000-0000&name=zed&look=1')).status, 404);
+assert.equal((await handshake(`/api/rooms/${code}/ws?pid=x&name=a`)).status, 400);
+
+// other websites' pages are kept out; the site itself is let in
+const SITE = 'https://squirrelhoardem.com';
+const stranger = await raw('POST', '/api/rooms', { Origin: 'https://evil.example' }, '{}');
+assert.equal(stranger.status, 403);
+assert.equal(stranger.headers['access-control-allow-origin'], undefined);
+const fromSite = await raw('POST', '/api/rooms', { Origin: SITE }, JSON.stringify({ memorizeMs: 5000 }));
+assert.equal(fromSite.status, 200);
+assert.equal(fromSite.headers['access-control-allow-origin'], SITE);
+assert.match(fromSite.headers.vary ?? '', /origin/i);
+const preflight = await raw('OPTIONS', '/api/rooms', { Origin: SITE, 'Access-Control-Request-Method': 'POST', 'Access-Control-Request-Headers': 'content-type' });
+assert.equal(preflight.status, 204);
+assert.equal(preflight.headers['access-control-allow-origin'], SITE);
+assert.match(preflight.headers['access-control-allow-methods'] ?? '', /POST/);
+assert.equal((await handshake(`/api/rooms/${code}/ws?pid=eve-0000-0000&name=eve&look=1`, 'https://evil.example')).status, 403);
+assert.equal((await handshake(`/api/rooms/${code}/ws?pid=eve-0000-0000&name=eve&look=1`, 'https://squirrelhoardem.com.evil.example')).status, 403);
 
 const ann = connect(code, 'ann-0000-0000');
 assert.deepEqual((({ seat, rival, code: c }) => ({ seat, rival, c }))(await ann.until('room.joined')), { seat: 'a', rival: null, c: code });
