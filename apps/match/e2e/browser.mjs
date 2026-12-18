@@ -159,7 +159,7 @@ try {
   check(names.includes(winnerName) && names.includes(loserName) && names.indexOf(winnerName) < names.indexOf(loserName), 'the leaderboard should list the winner above the loser: ' + names.join(', '));
   check((await winner.evaluate(() => document.querySelector('#boardRows li.you b')?.textContent)) === winnerName, "the player's own row should be marked");
   await winner.click('label:has(input[name=board][value=rating])');
-  await winner.waitForFunction(() => /1016/.test(document.querySelector('#boardRows li')?.textContent ?? ''));
+  await winner.waitForFunction(() => /1016/.test(document.querySelector('#boardRows li.you .score')?.textContent ?? ''));
   await winner.click('#boardHome'); await on(winner, 'home');
 
   // The guest's leaderboard shows the same list, with no row marked as theirs.
