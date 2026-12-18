@@ -12,5 +12,9 @@
   },
   "dependencies": {
     "@hoardem/engine": "*"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "wrangler": "4.176.0"
   }
 }
