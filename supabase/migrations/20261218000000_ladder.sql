@@ -103,3 +103,138 @@ $$;
 
 revoke execute on function public.ensure_profile(text, integer) from public, anon;
 grant execute on function public.ensure_profile(text, integer) to authenticated;
+
+-- ── Matches ──────────────────────────────────────────────────────────────────
+
+-- One row per finished ladder match between two signed-in players. `id` is the
+-- match id the lobby made, which is what makes recording safe to repeat.
+create table if not exists public.matches (
+  id uuid primary key,
+  -- Null once that player has deleted their account.
+  player_a uuid references public.profiles (id) on delete set null,
+  player_b uuid references public.profiles (id) on delete set null,
+  winner uuid references public.profiles (id) on delete set null,
+  sets_a smallint not null check (sets_a between 0 and 2),
+  sets_b smallint not null check (sets_b between 0 and 2),
+  -- The loser was away for a whole set.
+  forfeit boolean not null default false,
+  memorize_ms integer not null,
+  rating_a_before integer not null,
+  rating_a_after integer not null,
+  rating_b_before integer not null,
+  rating_b_after integer not null,
+  streak_a_before integer not null,
+  streak_a_after integer not null,
+  streak_b_before integer not null,
+  streak_b_after integer not null,
+  ended_at timestamptz not null default now()
+);
+create index if not exists matches_player_a_idx on public.matches (player_a, ended_at desc);
+create index if not exists matches_player_b_idx on public.matches (player_b, ended_at desc);
+
+-- ── record_match ─────────────────────────────────────────────────────────────
+
+-- Called by the match server, and only by it, when a ladder match between two
+-- signed-in players ends. Moves rating from the loser to the winner (Elo, K = 32),
+-- extends or ends each streak, and keeps the result. Returns
+--   { recorded, a: { rating_before, rating_after, streak_before, streak_after }, b: { … } }
+-- Recording the same match id again changes nothing and returns the first
+-- result with recorded = false, so the server can safely retry.
+create or replace function public.record_match(
+  p_match_id uuid,
+  p_player_a uuid,
+  p_player_b uuid,
+  p_winner uuid,
+  p_sets_a integer,
+  p_sets_b integer,
+  p_forfeit boolean,
+  p_memorize_ms integer
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_a_won boolean;
+  v_a public.player_stats%rowtype;
+  v_b public.player_stats%rowtype;
+  v_done public.matches%rowtype;
+  v_winner_rating integer;
+  v_loser_rating integer;
+  v_points integer;
+  v_a_rating integer;
+  v_b_rating integer;
+  v_a_streak integer;
+  v_b_streak integer;
+begin
+  if p_match_id is null or p_player_a is null or p_player_b is null or p_player_a = p_player_b then
+    raise exception 'A match needs an id and two different players';
+  end if;
+  if p_winner is null or (p_winner <> p_player_a and p_winner <> p_player_b) then
+    raise exception 'The winner must be one of the two players';
+  end if;
+  v_a_won := p_winner = p_player_a;
+  if p_sets_a not between 0 and 2 or p_sets_b not between 0 and 2
+     or (not coalesce(p_forfeit, false) and (case when v_a_won then p_sets_a <> 2 or p_sets_b = 2 else p_sets_b <> 2 or p_sets_a = 2 end)) then
+    raise exception 'The set score does not match the winner';
+  end if;
+
+  -- Lock both players' rows, always in the same order, so two matches ending at
+  -- the same moment queue up instead of deadlocking or reading stale ratings.
+  perform 1 from public.player_stats where player_id in (p_player_a, p_player_b) order by player_id for update;
+  select * into v_a from public.player_stats where player_id = p_player_a;
+  if not found then
+    raise exception 'Player a has no profile';
+  end if;
+  select * into v_b from public.player_stats where player_id = p_player_b;
+  if not found then
+    raise exception 'Player b has no profile';
+  end if;
+
+  -- Checked after the locks, so a second call for the same match waits for the first and then sees it.
+  select * into v_done from public.matches where id = p_match_id;
+  if found then
+    return jsonb_build_object(
+      'recorded', false,
+      'a', jsonb_build_object('rating_before', v_done.rating_a_before, 'rating_after', v_done.rating_a_after, 'streak_before', v_done.streak_a_before, 'streak_after', v_done.streak_a_after),
+      'b', jsonb_build_object('rating_before', v_done.rating_b_before, 'rating_after', v_done.rating_b_after, 'streak_before', v_done.streak_b_before, 'streak_after', v_done.streak_b_after));
+  end if;
+
+  -- Elo: the less expected the win, the more points move. At least 1, at most 32.
+  v_winner_rating := case when v_a_won then v_a.rating else v_b.rating end;
+  v_loser_rating := case when v_a_won then v_b.rating else v_a.rating end;
+  v_points := greatest(1, round(32 * (1 - 1.0 / (1.0 + power(10.0, (v_loser_rating - v_winner_rating) / 400.0)))))::integer;
+
+  v_a_rating := case when v_a_won then v_a.rating + v_points else greatest(100, v_a.rating - v_points) end;
+  v_b_rating := case when v_a_won then greatest(100, v_b.rating - v_points) else v_b.rating + v_points end;
+  v_a_streak := case when v_a_won then v_a.streak + 1 else 0 end;
+  v_b_streak := case when v_a_won then 0 else v_b.streak + 1 end;
+
+  insert into public.matches (
+    id, player_a, player_b, winner, sets_a, sets_b, forfeit, memorize_ms,
+    rating_a_before, rating_a_after, rating_b_before, rating_b_after,
+    streak_a_before, streak_a_after, streak_b_before, streak_b_after)
+  values (
+    p_match_id, p_player_a, p_player_b, p_winner, p_sets_a, p_sets_b, coalesce(p_forfeit, false), p_memorize_ms,
+    v_a.rating, v_a_rating, v_b.rating, v_b_rating,
+    v_a.streak, v_a_streak, v_b.streak, v_b_streak);
+
+  update public.player_stats
+  set rating = v_a_rating, matches = matches + 1, wins = wins + (case when v_a_won then 1 else 0 end),
+      streak = v_a_streak, best_streak = greatest(best_streak, v_a_streak), updated_at = now()
+  where player_id = p_player_a;
+  update public.player_stats
+  set rating = v_b_rating, matches = matches + 1, wins = wins + (case when v_a_won then 0 else 1 end),
+      streak = v_b_streak, best_streak = greatest(best_streak, v_b_streak), updated_at = now()
+  where player_id = p_player_b;
+
+  return jsonb_build_object(
+    'recorded', true,
+    'a', jsonb_build_object('rating_before', v_a.rating, 'rating_after', v_a_rating, 'streak_before', v_a.streak, 'streak_after', v_a_streak),
+    'b', jsonb_build_object('rating_before', v_b.rating, 'rating_after', v_b_rating, 'streak_before', v_b.streak, 'streak_after', v_b_streak));
+end;
+$$;
+
+revoke execute on function public.record_match(uuid, uuid, uuid, uuid, integer, integer, boolean, integer) from public, anon, authenticated;
+grant execute on function public.record_match(uuid, uuid, uuid, uuid, integer, integer, boolean, integer) to service_role;
