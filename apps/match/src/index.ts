@@ -1,6 +1,7 @@
 import { DurableObject } from 'cloudflare:workers';
 import { type Rng, cryptoRng, parseClientMessage } from '@hoardem/engine';
 import { makeCode, normalizeCode } from './codes';
+import { originAllowed } from './origins';
 import { type PlayerInfo, type RoomEvent, type RoomState, createRoom, step } from './room';
 
 const MAX_NAME_LENGTH = 20;
@@ -150,6 +151,11 @@ export class MatchRoom extends DurableObject<Env> {
   }
 }
 
+/** Lets a page on another (allowed) origin read the answer. Nothing to add when the request named no origin. */
+function crossOrigin(origin: string | null): Record<string, string> {
+  return origin ? { 'Access-Control-Allow-Origin': origin, Vary: 'Origin' } : {};
+}
+
 function roomFor(env: Env, code: string) {
   return env.ROOM.get(env.ROOM.idFromName(code));
 }
@@ -157,6 +163,19 @@ function roomFor(env: Env, code: string) {
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
+    if (!url.pathname.startsWith('/api/')) return env.ASSETS.fetch(request);
+
+    // Only the site, this server's own pages and a developer's machine may use the API from a browser (see origins.ts).
+    const origin = request.headers.get('Origin');
+    if (!originAllowed(origin, url.origin, env.ALLOWED_ORIGINS ?? '')) return new Response('Origin not allowed', { status: 403 });
+
+    // A browser on another origin asks first whether it may POST.
+    if (url.pathname === '/api/rooms' && request.method === 'OPTIONS') {
+      return new Response(null, {
+        status: 204,
+        headers: { ...crossOrigin(origin), 'Access-Control-Allow-Methods': 'POST, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type', 'Access-Control-Max-Age': '86400' },
+      });
+    }
 
     // Make a room: POST /api/rooms { memorizeMs } -> { code }
     if (url.pathname === '/api/rooms' && request.method === 'POST') {
@@ -171,9 +190,9 @@ export default {
       for (let attempt = 0; attempt < 6; attempt++) {
         const code = makeCode(rng);
         const made = await roomFor(env, code).fetch('https://room/init', { method: 'POST', body: JSON.stringify({ code, memorizeMs }) });
-        if (made.status === 201) return Response.json({ code });
+        if (made.status === 201) return Response.json({ code }, { headers: crossOrigin(origin) });
       }
-      return Response.json({ error: 'Could not make a room. Try again.' }, { status: 503 });
+      return Response.json({ error: 'Could not make a room. Try again.' }, { status: 503, headers: crossOrigin(origin) });
     }
 
     // Join a room: GET /api/rooms/KNRT/ws?pid=...&name=...&look=...
@@ -184,7 +203,6 @@ export default {
       return roomFor(env, code).fetch(request);
     }
 
-    if (url.pathname.startsWith('/api/')) return new Response('Not found', { status: 404 });
-    return env.ASSETS.fetch(request);
+    return new Response('Not found', { status: 404 });
   },
 } satisfies ExportedHandler<Env>;
