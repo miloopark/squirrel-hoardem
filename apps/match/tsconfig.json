@@ -1,4 +1,12 @@
 {
   "extends": "../../tsconfig.base.json",
-  "include": ["src", "test", "worker-configuration.d.ts"]
+  "compilerOptions": {
+    "allowJs": true,
+    "checkJs": false
+  },
+  "include": [
+    "src",
+    "test",
+    "worker-configuration.d.ts"
+  ]
 }

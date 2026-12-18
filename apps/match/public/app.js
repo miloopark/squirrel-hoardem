@@ -1,6 +1,10 @@
 // The browser client. One set of match screens ("the table") is driven two ways:
 // by the server over a socket in a friend room, or by the engine itself in practice.
 import { DEFAULT_RULES, TILE_LETTERS, completePick, cryptoRng, dealSet, describeHand, housePlay, resolveSet, scorePick } from './engine.js';
+import { MATCH_SERVER } from './config.js';
+
+// The match server: the address in config.js, or the one this page came from when that is empty.
+const SERVER = MATCH_SERVER || location.origin;
 
 const $ = (id) => document.getElementById(id);
 const NAMES = ['maple_knight', 'acornado', 'pinecone_pat', 'bushytail', 'hazel_nutter', 'oak_and_dagger', 'chestnut_chad', 'sir_scurry', 'walnut_wendy', 'the_stasher', 'twig_and_berry', 'nutmeg_nia'];
@@ -241,7 +245,7 @@ function leaveRoom(quiet) { if (!net) return; const { ws } = net; net = null; tr
 async function makeRoom() {
   wakeAudio(); $('homeError').textContent = ''; $('friend').disabled = true;
   try {
-    const made = await fetch('/api/rooms', { method: 'POST', body: JSON.stringify({ memorizeMs: store.window * 1000 }) });
+    const made = await fetch(SERVER + '/api/rooms', { method: 'POST', body: JSON.stringify({ memorizeMs: store.window * 1000 }) });
     if (!made.ok) throw new Error('no room');
     enterRoom((await made.json()).code);
   } catch (e) { $('homeError').textContent = 'Could not make a room. Check your connection and try again.'; }
@@ -249,7 +253,7 @@ async function makeRoom() {
 }
 function enterRoom(code, retries = 0) {
   stopTable(); history.replaceState(null, '', '/r/' + code);
-  const ws = new WebSocket(location.origin.replace(/^http/, 'ws') + '/api/rooms/' + code + '/ws?pid=' + store.pid + '&name=' + encodeURIComponent(store.name) + '&look=' + store.look);
+  const ws = new WebSocket(SERVER.replace(/^http/, 'ws') + '/api/rooms/' + code + '/ws?pid=' + store.pid + '&name=' + encodeURIComponent(store.name) + '&look=' + store.look);
   net = { ws, code, seat: null, rival: null, score: { a: 0, b: 0 }, set: 1, offset: 0, opened: false, retries };
   $('searchSq') && show('search'); document.querySelector('#search h2').textContent = 'Joining room ' + code; $('searchNote').textContent = ''; $('cancel').onclick = () => leaveRoom();
   ws.addEventListener('open', () => { if (net && net.ws === ws) { net.opened = true; net.retries = 0; } });

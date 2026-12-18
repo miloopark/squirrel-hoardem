@@ -7,7 +7,7 @@ A one-on-one memory poker game for the browser. Sixteen cards are shown, then bu
 | Path | What it is | Status |
 | --- | --- | --- |
 | `packages/engine` | The rules: hand scoring, deals, picks, sets, matches, the House rival and the socket messages | Built and tested |
-| `apps/match` | The live match server, a Cloudflare Worker, and for now the game's screens: friend rooms by code and practice against the House | Built, runs on your machine; not yet online |
+| `apps/match` | The live match server, a Cloudflare Worker, and for now the game's screens: friend rooms by code and practice against the House | Built. Goes online in two halves: matches on Cloudflare, screens on Vercel (`apps/match/README.md` has the steps) |
 | `apps/web` | The full site: accounts, ladder and leaderboards | Later |
 | `supabase` | Accounts, streaks, ratings and match history | Later |
 
