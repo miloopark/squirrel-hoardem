@@ -1,8 +1,12 @@
 // Plays a friend-room match and a Find a rival match in two real browser windows against a running Worker.
-//   npm run dev -- --var TIME_SCALE:0.5     (in one terminal)
-//   npm run e2e:browser                     (in another)
+//   npm run supabase:local                  (one terminal: the local Supabase stand-in)
+//   npm run dev -- --var TIME_SCALE:0.5 --var SUPABASE_URL:http://127.0.0.1:54321 \
+//     --var SUPABASE_PUBLISHABLE_KEY:sb_publishable_local --var SUPABASE_SECRET_KEY:sb_secret_local   (another)
+//   npm run e2e:browser                     (a third)
 // Needs Google Chrome installed. BASE_URL and CHROME_PATH override the defaults.
+import { randomUUID } from 'node:crypto';
 import { chromium } from 'playwright-core';
+import { LOCAL_PUBLISHABLE_KEY, LOCAL_SUPABASE_URL, localSession } from '../../../supabase/test/local-keys.mjs';
 
 const BASE = process.env.BASE_URL ?? 'http://127.0.0.1:8787';
 const launch = process.env.CHROME_PATH ? { executablePath: process.env.CHROME_PATH } : { channel: 'chrome' };
@@ -10,9 +14,18 @@ const browser = await chromium.launch({ ...launch, args: ['--no-sandbox'] });
 const pageErrors = [];
 const check = (ok, what) => { if (!ok) throw new Error(what); };
 
-async function openWindow(path) {
+/**
+ * Opens a window on the game. Every window is pointed at the local Supabase stand-in
+ * instead of the real project. With `uid`, the window starts signed in as that user,
+ * the way it would be after coming back from Google.
+ */
+async function openWindow(path, uid) {
   const context = await browser.newContext({ viewport: { width: 390, height: 720 } });
   await context.route(/fonts\.(googleapis|gstatic)\.com/, (route) => route.abort());
+  await context.route('**/keys.js', (route) =>
+    route.fulfill({ contentType: 'text/javascript', body: `export const SUPABASE_URL = ${JSON.stringify(LOCAL_SUPABASE_URL)};\nexport const SUPABASE_KEY = ${JSON.stringify(LOCAL_PUBLISHABLE_KEY)};\n` }),
+  );
+  if (uid) await context.addInitScript((session) => localStorage.setItem('hoardem.auth', JSON.stringify(session)), localSession(uid));
   const page = await context.newPage();
   page.on('pageerror', (error) => pageErrors.push(String(error)));
   await page.goto(BASE + path);
@@ -116,8 +129,51 @@ try {
   await alice.waitForFunction(() => document.getElementById('match').classList.contains('on') && document.getElementById('themName').textContent === 'the House', null, { timeout: 20000 });
   check(new URL(alice.url()).pathname === '/', 'a House match should not have a match address');
 
+  // A guest is offered sign-in and can read the leaderboard.
+  await bob.waitForFunction(() => !document.getElementById('signIn').hidden);
+  check((await bob.isHidden('#signOut')) && /Sign in/.test(await text(bob, 'accountLine')), 'a guest should be offered sign-in');
+
+  // Two signed-in players: the home screen shows their standing, and a rival match is ranked.
+  const [dana, eric] = [await openWindow('/', randomUUID()), await openWindow('/', randomUUID())];
+  for (const page of [dana, eric]) await page.waitForFunction(() => /Rating 1000/.test(document.getElementById('accountLine').textContent));
+  check(!(await dana.isHidden('#signOut')) && (await dana.isHidden('#signIn')), 'a signed-in player should see Sign out, not Sign in');
+  const [danaName, ericName] = [await text(dana, 'myName'), await text(eric, 'myName')];
+  await dana.click('#find'); await on(dana, 'search');
+  await eric.click('#find');
+  await Promise.all([on(dana, 'versus'), on(eric, 'versus')]);
+  check((await text(dana, 'vsName')) === ericName && /Rating 1000/.test(await text(dana, 'vsThemMeta')), "rival found should show the rival's saved name and rating: " + (await text(dana, 'vsThemMeta')));
+  check(/^Ranked/.test(await text(dana, 'vsNote')) && /^Ranked/.test(await text(eric, 'vsNote')), 'two signed-in players should be told the match is ranked');
+  await playOut(dana, eric);
+  const danaWon = (await text(dana, 'endTitle')) === 'You won';
+  const [winner, loser, winnerName, loserName] = danaWon ? [dana, eric, danaName, ericName] : [eric, dana, ericName, danaName];
+  await winner.waitForFunction(() => /1000 to 1016/.test(document.getElementById('endRank').textContent), null, { timeout: 15000 });
+  await loser.waitForFunction(() => /1000 to 984/.test(document.getElementById('endRank').textContent), null, { timeout: 15000 });
+  check(/\+16/.test(await text(winner, 'endRank')) && /Streak 1/.test(await text(winner, 'endRank')), 'the winner should see +16 and a streak of 1: ' + (await text(winner, 'endRank')));
+
+  // Back home the standing is up to date, and the leaderboard lists both, winner first.
+  await winner.click('#homeBtn'); await on(winner, 'home');
+  await winner.waitForFunction(() => /Rating 1016/.test(document.getElementById('accountLine').textContent));
+  await winner.click('#boardBtn'); await on(winner, 'board');
+  await winner.waitForFunction(() => document.querySelectorAll('#boardRows li').length >= 2);
+  const names = await winner.evaluate(() => [...document.querySelectorAll('#boardRows li b')].map((b) => b.textContent));
+  check(names.includes(winnerName) && names.includes(loserName) && names.indexOf(winnerName) < names.indexOf(loserName), 'the leaderboard should list the winner above the loser: ' + names.join(', '));
+  check((await winner.evaluate(() => document.querySelector('#boardRows li.you b')?.textContent)) === winnerName, "the player's own row should be marked");
+  await winner.click('label:has(input[name=board][value=rating])');
+  await winner.waitForFunction(() => /1016/.test(document.querySelector('#boardRows li.you .score')?.textContent ?? ''));
+  await winner.click('#boardHome'); await on(winner, 'home');
+
+  // The guest's leaderboard shows the same list, with no row marked as theirs.
+  await bob.click('#boardBtn'); await on(bob, 'board');
+  await bob.waitForFunction(() => document.querySelectorAll('#boardRows li').length >= 2);
+  check((await bob.evaluate(() => document.querySelectorAll('#boardRows li.you').length)) === 0, 'a guest has no row of their own');
+
+  // Signing out goes back to being a guest.
+  await loser.click('#homeBtn'); await on(loser, 'home');
+  await loser.click('#signOut');
+  await loser.waitForFunction(() => !document.getElementById('signIn').hidden && document.getElementById('signOut').hidden);
+
   check(pageErrors.length === 0, 'page errors: ' + pageErrors.join(' | '));
-  console.log(`browser e2e passed: room ${code}, ${sets} sets, ${titles}; ladder ${ladderSets} sets, ${ladderTitles}; House when alone`);
+  console.log(`browser e2e passed: room ${code}, ${sets} sets, ${titles}; ladder ${ladderSets} sets, ${ladderTitles}; House when alone; ranked ${winnerName} 1016 beat ${loserName} 984`);
 } finally {
   await browser.close();
 }

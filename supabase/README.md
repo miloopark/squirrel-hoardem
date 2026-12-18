@@ -1,14 +1,19 @@
 # Database
 
-One file, `migrations/20261218000000_ladder.sql`, sets up everything the ladder saves: profiles, ratings, streaks, match results and the leaderboard. It is plain SQL for a Supabase project.
+The files in `migrations/` set up everything the ladder saves: profiles, ratings, streaks, match results and the leaderboard. They are plain SQL for a Supabase project, run in the order of their names:
+
+| File | What it does |
+| --- | --- |
+| `20261218000000_ladder.sql` | The tables, the three functions and the locks. |
+| `20261218010000_profile_id.sql` | `ensure_profile` also returns the caller's own id, which the match server needs. |
 
 ## Run it
 
 1. Open the Supabase project and go to the SQL Editor.
-2. Start a new query, paste the whole file, and run it.
+2. For each file, in order: start a new query, paste the whole file, and run it.
 3. To check it worked, run `select * from public.leaderboard('rating', 10);`. It should succeed and return no rows.
 
-The file is safe to run again. It makes what is missing, replaces the functions, and leaves saved data alone.
+Every file is safe to run again. They make what is missing, replace the functions, and leave saved data alone.
 
 ## What it makes
 
@@ -41,6 +46,14 @@ A browser can never record a result or change a rating. The tables have row-leve
 ## Names
 
 A leaderboard name is always one of the game's own squirrel names, with digits added when the name is taken. Nothing a player types is stored as a name.
+
+## A local stand-in
+
+`test/local-supabase.mjs` is a small server that runs these same files on an in-memory Postgres and answers the parts of Supabase's API the game uses, with Supabase's rules about keys. The end-to-end scripts in `apps/match/e2e` run against it, so signed-in play can be tested on one machine with no Supabase project and no Google sign-in. Its keys and tokens (`test/local-keys.mjs`) are made up and work nowhere else.
+
+```
+npm run supabase:local -w @hoardem/match
+```
 
 ## Tests
 

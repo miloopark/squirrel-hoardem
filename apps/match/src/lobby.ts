@@ -26,8 +26,8 @@ export type LobbyEvent =
   | { type: 'alarm'; now: number };
 
 export type LobbyEffect =
-  /** Make a match for these two. `a` is the one who waited. */
-  | { type: 'pair'; a: PlayerInfo; b: PlayerInfo }
+  /** Make a match for these two. `a` is the one who waited. `ranked`: both are signed in. */
+  | { type: 'pair'; a: PlayerInfo; b: PlayerInfo; ranked: boolean }
   /** Nobody came for this player. */
   | { type: 'empty'; pid: string }
   /** When to wake the lobby next, or null to cancel any alarm. Exactly one per step, always last. */
@@ -47,12 +47,14 @@ export function stepLobby(input: LobbyState, event: LobbyEvent, houseAfterMs: nu
   if (event.type === 'join') {
     const { player, now } = event;
     const already = waiting.find((other) => other.pid === player.pid);
+    // The longest-waiting player who is not this same account in another browser.
+    const rival = waiting.findIndex((other) => !(player.uid !== undefined && other.uid === player.uid));
     if (already) {
       // The same browser again (a second tab, a reconnect): one place in line, newest details.
       Object.assign(already, player);
-    } else if (waiting.length > 0) {
-      const { since: _since, ...first } = waiting.shift()!;
-      effects.push({ type: 'pair', a: first, b: { ...player } });
+    } else if (rival >= 0) {
+      const { since: _since, ...first } = waiting.splice(rival, 1)[0]!;
+      effects.push({ type: 'pair', a: first, b: { ...player }, ranked: first.uid !== undefined && player.uid !== undefined });
     } else {
       waiting.push({ ...player, since: now });
     }

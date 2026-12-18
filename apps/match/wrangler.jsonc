@@ -28,6 +28,11 @@
     // 1 is real time. The end-to-end test passes a smaller number to shorten every timer.
     "TIME_SCALE": "1",
     // Websites whose pages may use this server. Its own pages and localhost are always allowed.
-    "ALLOWED_ORIGINS": "https://squirrelhoardem.com,https://www.squirrelhoardem.com"
+    "ALLOWED_ORIGINS": "https://squirrelhoardem.com,https://www.squirrelhoardem.com",
+    // The Supabase project that holds accounts, ratings and results. Both values are public:
+    // the publishable key is the one browsers use. The secret key is NOT here. Set it once with
+    //   npx wrangler secret put SUPABASE_SECRET_KEY
+    "SUPABASE_URL": "https://xoulokfqllsyovznwjsv.supabase.co",
+    "SUPABASE_PUBLISHABLE_KEY": "sb_publishable_D4w2fcwG-K-xObjJ4gIC5g_djpBXQ56"
   }
 }

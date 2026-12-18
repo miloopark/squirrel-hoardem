@@ -501,3 +501,98 @@ describe('a friend room', () => {
     expect(createRoom('KNRT', 5000, 0).mode).toBe('friend');
   });
 });
+
+describe('a ranked match', () => {
+  const ANN = { pid: 'ann', name: 'acornado', look: 2, uid: 'user-ann', rating: 1000, streak: 0 };
+  const BOB = { pid: 'bob', name: 'bushytail', look: 3, uid: 'user-bob', rating: 1016, streak: 1 };
+  const RESULT = {
+    a: { rating: { before: 1000, after: 1016 }, streak: { before: 0, after: 1 } },
+    b: { rating: { before: 1016, after: 1000 }, streak: { before: 1, after: 0 } },
+  };
+  const ladder = (a: object = ANN, b: object = BOB) => {
+    const t = new Table();
+    t.state = createRoom('0b6f1c1e-7c1d-4f0a-9d53-3f8f2a6f5e10', LADDER_MEMORIZE_MS, t.now, { a: a as typeof ANN, b: b as typeof BOB, joinMs: LADDER_JOIN_MS });
+    t.alarmAt = t.state.expiresAt;
+    return t;
+  };
+  const finished = (t = ladder()) => {
+    t.join('ann');
+    t.join('bob');
+    t.tick();
+    t.tick();
+    t.playSet('a');
+    t.toNextPick();
+    t.playSet('a');
+    t.tick();
+    return t;
+  };
+
+  it('is ranked only when the lobby vouched for both players', () => {
+    expect(ladder().state.ranked).toBe(true);
+    expect(ladder(ANN, { pid: 'bob', name: 'bob', look: 1 }).state.ranked).toBe(false);
+    expect(ladder({ pid: 'ann', name: 'ann', look: 1 }, BOB).state.ranked).toBe(false);
+    expect(createRoom('KNRT', 5000, 0).ranked).toBe(false);
+  });
+
+  it("shows each player the rival's saved name, rating and streak", () => {
+    const t = ladder();
+    t.join('ann');
+    expect(t.last('a', 'room.joined').rival).toEqual({ name: 'bushytail', look: 3, rating: 1016, streak: 1 });
+  });
+
+  it('keeps the name, squirrel and account the lobby checked, whatever the joining browser claims', () => {
+    const t = ladder();
+    t.apply({ type: 'join', player: { pid: 'ann', name: 'IMPOSTOR', look: 4, uid: 'user-bob', rating: 9999 } as never, now: t.now });
+    expect(t.state.seats.a).toEqual({ ...ANN, connected: true });
+  });
+
+  it('says at the end whether the match was ranked', () => {
+    expect(finished().last('a', 'match.end')).toMatchObject({ winner: 'a', ranked: true });
+    expect(finished(ladder(ANN, { pid: 'bob', name: 'bob', look: 1 })).last('b', 'match.end')).toMatchObject({ ranked: false });
+  });
+
+  it('tells each player their own new rating and streak once the result is recorded', () => {
+    const t = finished();
+    t.apply({ type: 'recorded', result: RESULT, now: t.now });
+    expect(t.last('a', 'match.recorded')).toMatchObject(RESULT.a);
+    expect(t.last('b', 'match.recorded')).toMatchObject(RESULT.b);
+    expect(t.state.recorded).toEqual(RESULT);
+  });
+
+  it('tells both players when the result could not be saved', () => {
+    const t = finished();
+    t.apply({ type: 'record-failed', now: t.now });
+    expect(t.count('a', 'match.unrecorded')).toBe(1);
+    expect(t.count('b', 'match.unrecorded')).toBe(1);
+    expect(t.state.recordFailed).toBe(true);
+  });
+
+  it('gives a player who comes back after the end the result and then their new standing', () => {
+    const t = finished();
+    t.apply({ type: 'recorded', result: RESULT, now: t.now });
+    t.leave('bob');
+    t.clear();
+    t.join('bob');
+    expect(t.sent.b.map((message) => message.t)).toEqual(['room.joined', 'match.end', 'match.recorded']);
+    expect(t.last('b', 'match.recorded')).toMatchObject(RESULT.b);
+  });
+
+  it('takes a recorded result only once, and only for a finished ranked match', () => {
+    const t = finished();
+    t.apply({ type: 'recorded', result: RESULT, now: t.now });
+    t.apply({ type: 'recorded', result: { a: RESULT.b, b: RESULT.a }, now: t.now });
+    expect(t.count('a', 'match.recorded')).toBe(1);
+    expect(t.state.recorded).toEqual(RESULT);
+
+    const midway = ladder();
+    midway.join('ann');
+    midway.join('bob');
+    midway.apply({ type: 'recorded', result: RESULT, now: midway.now });
+    expect(midway.state.recorded).toBeNull();
+
+    const casual = finished(ladder(ANN, { pid: 'bob', name: 'bob', look: 1 }));
+    casual.apply({ type: 'recorded', result: RESULT, now: casual.now });
+    casual.apply({ type: 'record-failed', now: casual.now });
+    expect(casual.count('a', 'match.recorded') + casual.count('a', 'match.unrecorded')).toBe(0);
+  });
+});

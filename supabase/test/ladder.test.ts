@@ -29,6 +29,12 @@ describe('ensure_profile', () => {
     expect(ann).toMatchObject({ handle: 'maple_knight', look: 3, rating: 1000, streak: 0, best_streak: 0, wins: 0, matches: 0 });
   });
 
+  it("tells the caller their own id, which the match server needs to record their matches", async () => {
+    const ann = await player('acornado');
+    const [row] = await db.as('authenticated', ann.id, `select public.ensure_profile('acornado', 1) as profile`);
+    expect(row!.profile.id).toBe(ann.id);
+  });
+
   it('swaps a name it does not know for a squirrel name', async () => {
     for (const typed of ['admin', '<script>alert(1)</script>', '', 'MAPLE_KNIGHT ']) {
       const { handle } = await player(typed);

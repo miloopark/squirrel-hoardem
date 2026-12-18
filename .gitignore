@@ -11,3 +11,5 @@ dist/
 apps/match/public/engine.js
 worker-configuration.d.ts
 apps/match/site/
+apps/match/public/supabase.js
+.dev.vars

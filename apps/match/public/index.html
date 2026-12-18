@@ -57,6 +57,9 @@ p,h1,h2,ol{margin:0}
 .seg input:checked+span{background:var(--loam);color:var(--birch)}
 .seg input:focus-visible+span{outline:var(--u) solid var(--jay);outline-offset:var(--u)}
 #home ol{padding-left:1.4em;display:grid;gap:3px;font-size:16px}
+.account{display:flex;align-items:center;gap:6px 12px;flex-wrap:wrap}
+.account .btn{font-size:16px;padding:8px 12px}
+[hidden]{display:none!important}
 .rooms{display:flex;align-items:center;gap:6px 12px;flex-wrap:wrap}
 .join{display:flex;align-items:center;gap:8px}
 .join input{font:700 20px/1 var(--font);width:4.4em;padding:9px 8px;border:0;text-transform:uppercase;letter-spacing:.12em;color:var(--loam)}
@@ -68,6 +71,11 @@ p,h1,h2,ol{margin:0}
   <h1>Squirrel Hoard'em</h1>
   <p class="lede">Sixteen cards get buried. Remember where the good ones are.</p>
   <p class="small">You are playing as <b id="myName"></b>.</p>
+  <div class="account">
+    <span id="accountLine" class="small" aria-live="polite"></span>
+    <button class="btn plain" id="signIn" hidden>Sign in with Google</button>
+    <button class="btn plain" id="signOut" hidden>Sign out</button>
+  </div>
   <div id="demo" class="box" aria-hidden="true"></div>
   <button class="btn" id="find">Find a rival</button>
   <p class="small">Anyone online. The House sits in if nobody is.</p>
@@ -88,13 +96,16 @@ p,h1,h2,ol{margin:0}
     </div>
     <span class="small">For rooms and practice. Rival matches are 20 s.</span>
   </div>
-  <button class="btn plain" id="play">Practice against the House</button>
+  <div class="rooms">
+    <button class="btn plain" id="play">Practice against the House</button>
+    <button class="btn plain" id="boardBtn">Leaderboard</button>
+  </div>
   <ol>
     <li>Memorize 16 cards before they are buried.</li>
     <li>Three shared cards turn up on the stump.</li>
     <li>Dig up two from memory. Best five-card hand takes the set; two sets win.</li>
   </ol>
-  <div class="foot"><span class="small">Early build. Results are not saved yet.</span><button class="btn plain" id="mute" aria-pressed="false">Sound on</button></div>
+  <div class="foot"><span class="small">Early build.</span><button class="btn plain" id="mute" aria-pressed="false">Sound on</button></div>
 </section>
 
 <!-- ───────── Search and versus ───────── -->
@@ -125,6 +136,32 @@ p,h1,h2,ol{margin:0}
     <div class="side box"><canvas id="vsMe" width="16" height="16" aria-hidden="true"></canvas><div><b>You</b><span class="small" id="vsMeMeta"></span></div></div>
   </div>
   <p>First to 2 sets</p>
+  <p id="vsNote" class="small"></p>
+</section>
+
+<!-- ───────── Leaderboard ───────── -->
+<style>
+#board{gap:12px;padding-top:16px}
+#board h2{font:700 30px/1.1 var(--font)}
+.rows{list-style:none;margin:0;padding:0 0 4px;display:grid;gap:4px;overflow-y:auto;flex:1 1 auto;min-height:0;align-content:start}
+.rows li{display:grid;grid-template-columns:2.2ch 32px minmax(0,1fr) auto;align-items:center;gap:10px;padding:7px 10px}
+.rows li.you{background:var(--acorn)}
+.rows canvas{width:32px;height:32px}
+.rows b{overflow-wrap:anywhere}
+.rows .place{font-weight:700;text-align:right}
+.rows .score{text-align:right;display:grid}
+</style>
+<section id="board" class="screen">
+  <h2>Leaderboard</h2>
+  <div class="seg" role="radiogroup" aria-label="Order the leaderboard by">
+    <div class="opts">
+      <label><input type="radio" name="board" value="streak" checked><span>Longest streak</span></label>
+      <label><input type="radio" name="board" value="rating"><span>Rating</span></label>
+    </div>
+  </div>
+  <p id="boardNote" class="small" aria-live="polite"></p>
+  <ol id="boardRows" class="rows"></ol>
+  <div class="row"><button class="btn plain" id="boardHome">Home</button></div>
 </section>
 
 <!-- ───────── Friend room ───────── -->
@@ -215,6 +252,7 @@ p,h1,h2,ol{margin:0}
   <h2 id="endTitle"></h2>
   <p id="endNote"></p>
   <p id="endSets"></p>
+  <p id="endRank" aria-live="polite"></p>
   <div class="row"><button class="btn" id="again">Play again</button><button class="btn plain" id="homeBtn">Home</button></div>
 </section>
 </div>

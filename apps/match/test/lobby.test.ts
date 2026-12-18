@@ -41,14 +41,14 @@ describe('the lobby', () => {
 
   it('pairs a second player with the one already waiting', () => {
     const { state, last } = run([join(ann, 1000), join(bob, 3000)]);
-    expect(pairs(last)).toEqual([{ type: 'pair', a: ann, b: bob }]);
+    expect(pairs(last)).toEqual([{ type: 'pair', a: ann, b: bob, ranked: false }]);
     expect(state.waiting).toEqual([]);
     expect(alarm(last)).toEqual([{ type: 'alarm', at: null }]);
   });
 
   it('pairs in order of arrival and leaves a third player waiting', () => {
     const { state, effects } = run([join(ann, 1000), join(bob, 2000), join(cat, 2500)]);
-    expect(pairs(effects[1]!)).toEqual([{ type: 'pair', a: ann, b: bob }]);
+    expect(pairs(effects[1]!)).toEqual([{ type: 'pair', a: ann, b: bob, ranked: false }]);
     expect(pairs(effects[2]!)).toEqual([]);
     expect(state.waiting).toEqual([{ ...cat, since: 2500 }]);
     expect(alarm(effects[2]!)).toEqual([{ type: 'alarm', at: 2500 + WAIT }]);
@@ -91,6 +91,34 @@ describe('the lobby', () => {
     expect(empties(last)).toEqual([{ type: 'empty', pid: ann.pid }]);
     expect(state.waiting).toEqual([]);
     expect(alarm(last)).toEqual([{ type: 'alarm', at: null }]);
+  });
+
+  it('ranks a pair only when both players are signed in', () => {
+    const [annIn, bobIn] = [{ ...ann, uid: 'user-ann', rating: 1000, streak: 0 }, { ...bob, uid: 'user-bob', rating: 1016, streak: 1 }];
+    expect(pairs(run([join(annIn, 1), join(bobIn, 2)]).last)).toEqual([{ type: 'pair', a: annIn, b: bobIn, ranked: true }]);
+    expect(pairs(run([join(annIn, 1), join(bob, 2)]).last)).toMatchObject([{ ranked: false }]);
+    expect(pairs(run([join(ann, 1), join(bobIn, 2)]).last)).toMatchObject([{ ranked: false }]);
+  });
+
+  it('never pairs one account with itself, even from two browsers', () => {
+    const phone = { pid: 'ann-phone-0000', name: 'ann', look: 0, uid: 'user-ann' };
+    const laptop = { pid: 'ann-laptop-000', name: 'ann', look: 0, uid: 'user-ann' };
+    const { state, effects } = run([join(phone, 1000), join(laptop, 2000)]);
+    expect(effects.flatMap(pairs)).toEqual([]);
+    expect(state.waiting.map((player) => player.pid)).toEqual([phone.pid, laptop.pid]);
+    // the next different player is paired with whichever of them waited longest
+    const next = stepLobby(state, join(bob, 3000), WAIT);
+    expect(pairs(next.effects)).toMatchObject([{ a: { pid: phone.pid }, b: { pid: bob.pid } }]);
+    expect(next.state.waiting.map((player) => player.pid)).toEqual([laptop.pid]);
+  });
+
+  it('pairs past a waiting player from the same account to reach someone else', () => {
+    const phone = { pid: 'ann-phone-0000', name: 'ann', look: 0, uid: 'user-ann' };
+    const laptop = { pid: 'ann-laptop-000', name: 'ann', look: 0, uid: 'user-ann' };
+    const { last, state } = run([join(phone, 1000), join(bob, 2000), join(cat, 2500), join(laptop, 3000)]);
+    // phone and bob paired; cat waits; laptop (same account as nobody waiting) pairs with cat
+    expect(pairs(last)).toMatchObject([{ a: { pid: cat.pid }, b: { pid: laptop.pid } }]);
+    expect(state.waiting).toEqual([]);
   });
 
   it('ends every step with exactly one alarm effect', () => {

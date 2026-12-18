@@ -10,6 +10,7 @@ import {
   type Rules,
   type Seat,
   type ServerMessage,
+  type Standing,
   applySet,
   completePick,
   dealSet,
@@ -33,6 +34,13 @@ export interface PlayerInfo {
   pid: string;
   name: string;
   look: number;
+  /**
+   * The player's account, with their rating and streak at the time. Set only by
+   * the lobby, after Supabase has confirmed the sign-in; never read from a browser.
+   */
+  uid?: string;
+  rating?: number;
+  streak?: number;
 }
 
 export interface SeatState extends PlayerInfo {
@@ -67,12 +75,21 @@ export interface RoomState {
   winner: Seat | null;
   forfeit: boolean;
   rematch: Record<Seat, boolean>;
+  /** A ladder match between two signed-in players. Only a ranked match is recorded. */
+  ranked: boolean;
+  /** What recording the result did to each player, once known. */
+  recorded: Record<Seat, Standing> | null;
+  /** Recording was tried and gave up. */
+  recordFailed: boolean;
 }
 
 export type RoomEvent =
   | { type: 'join'; player: PlayerInfo; now: number }
   | { type: 'leave'; pid: string; now: number }
   | { type: 'message'; pid: string; message: ClientMessage; now: number }
+  /** The finished ranked match was saved; here is what it did to each player. */
+  | { type: 'recorded'; result: Record<Seat, Standing>; now: number }
+  | { type: 'record-failed'; now: number }
   | { type: 'alarm'; now: number };
 
 export type RoomEffect =
@@ -120,6 +137,9 @@ export function createRoom(code: string, memorizeMs: number, now: number, ladder
     winner: null,
     forfeit: false,
     rematch: { a: false, b: false },
+    ranked: ladder !== undefined && ladder.a.uid !== undefined && ladder.b.uid !== undefined,
+    recorded: null,
+    recordFailed: false,
   };
 }
 
@@ -134,7 +154,9 @@ export function step(input: RoomState, event: RoomEvent, rng: Rng): { state: Roo
   const connected = (seat: Seat): boolean => state.seats[seat]?.connected ?? false;
   const cardOf = (seat: Seat): RivalCard | null => {
     const player = state.seats[seat];
-    return player ? { name: player.name, look: player.look } : null;
+    if (!player) return null;
+    const standing = player.rating !== undefined && player.streak !== undefined ? { rating: player.rating, streak: player.streak } : {};
+    return { name: player.name, look: player.look, ...standing };
   };
 
   const ladder = state.mode === 'ladder';
@@ -176,7 +198,11 @@ export function step(input: RoomState, event: RoomEvent, rng: Rng): { state: Roo
     else if (state.phase === 'memorize') send(seat, { t: 'set.memorize', set: state.set, grid: state.deal!.grid, hideAt: state.phaseEndsAt! });
     else if (state.phase === 'pick') send(seat, pickMessage(seat));
     else if (state.phase === 'reveal' && state.lastResult) send(seat, state.lastResult);
-    else if (state.phase === 'over' && state.winner) send(seat, { t: 'match.end', winner: state.winner, forfeit: state.forfeit });
+    else if (state.phase === 'over' && state.winner) {
+      send(seat, { t: 'match.end', winner: state.winner, forfeit: state.forfeit, ranked: state.ranked });
+      if (state.recorded) send(seat, { t: 'match.recorded', ...state.recorded[seat] });
+      else if (state.recordFailed) send(seat, { t: 'match.unrecorded' });
+    }
   };
 
   const endMatch = () => {
@@ -184,7 +210,7 @@ export function step(input: RoomState, event: RoomEvent, rng: Rng): { state: Roo
     state.phaseEndsAt = null;
     state.rematch = { a: false, b: false };
     stayOpen();
-    both({ t: 'match.end', winner: state.winner!, forfeit: state.forfeit });
+    both({ t: 'match.end', winner: state.winner!, forfeit: state.forfeit, ranked: state.ranked });
   };
 
   const close = () => {
@@ -238,7 +264,9 @@ export function step(input: RoomState, event: RoomEvent, rng: Rng): { state: Roo
       effects.push({ type: 'reject', pid: player.pid, message: { t: 'room.closed', reason: 'full', now } });
     } else {
       seat ??= state.seats.a ? 'b' : 'a';
-      state.seats[seat] = { ...player, connected: true };
+      // In a ladder room the seat keeps what the lobby put there: the browser's own
+      // word for its name, squirrel or account counts for nothing.
+      state.seats[seat] = ladder ? { ...state.seats[seat]!, connected: true } : { pid: player.pid, name: player.name, look: player.look, connected: true };
       if (state.phase !== 'over') stayOpen();
       const rival = other(seat);
       send(seat, { t: 'room.joined', code: state.code, seat, rules: state.rules, rival: cardOf(rival), rivalConnected: connected(rival), score: state.score });
@@ -279,6 +307,17 @@ export function step(input: RoomState, event: RoomEvent, rng: Rng): { state: Roo
           startSet();
         }
       }
+    }
+  } else if (event.type === 'recorded') {
+    if (state.ranked && state.phase === 'over' && !state.recorded) {
+      state.recorded = event.result;
+      state.recordFailed = false;
+      SEATS.forEach((seat) => send(seat, { t: 'match.recorded', ...event.result[seat] }));
+    }
+  } else if (event.type === 'record-failed') {
+    if (state.ranked && state.phase === 'over' && !state.recorded && !state.recordFailed) {
+      state.recordFailed = true;
+      both({ t: 'match.unrecorded' });
     }
   } else if (state.phase !== 'closed') {
     // alarm

@@ -4,6 +4,11 @@ import { makeCode, normalizeCode } from './codes';
 import { originAllowed } from './origins';
 import { matchRoomName, readPlayer, timeScale } from './player';
 import { type PlayerInfo, type RoomEvent, type RoomState, createRoom, step } from './room';
+import { recordMatch } from './supabase';
+
+/** How many times a ranked result is sent to Supabase before giving up, and the pause before each further try. */
+const RECORD_TRIES = 3;
+const RECORD_PAUSE_MS = 700;
 
 /** What the Worker (friend rooms) or the lobby (ladder matches) sends to make a room. */
 interface RoomOrder {
@@ -24,6 +29,8 @@ export { Lobby } from './lobby-object';
 export class MatchRoom extends DurableObject<Env> {
   /** undefined until loaded from storage; null when there is no room under this code. */
   private room: RoomState | null | undefined;
+  /** True while a ranked result is being recorded, so it is not started twice. */
+  private recording = false;
   private readonly rng: Rng = cryptoRng();
 
   private async load(): Promise<RoomState | null> {
@@ -138,6 +145,33 @@ export class MatchRoom extends DurableObject<Env> {
       this.room = null;
     } else {
       await this.ctx.storage.put('room', state);
+      if (state.ranked && state.phase === 'over' && !state.recorded && !state.recordFailed) await this.record(state);
+    }
+  }
+
+  /**
+   * Saves a finished ranked match and tells the room what it did to each player.
+   * Trying again is safe: Supabase scores a match id once. If the object is
+   * restarted before this finishes, the next thing that happens in the room
+   * (a player coming back, the closing alarm) starts it again.
+   */
+  private async record(state: RoomState): Promise<void> {
+    const [a, b] = [state.seats.a?.uid, state.seats.b?.uid];
+    if (this.recording || !a || !b || !state.winner) return;
+    this.recording = true;
+    try {
+      const match = { matchId: state.code, a, b, winner: state.winner, score: state.score, forfeit: state.forfeit, memorizeMs: state.rules.memorizeMs };
+      let result = await recordMatch(this.env, match);
+      for (let tries = 1; !result && tries < RECORD_TRIES; tries++) {
+        await new Promise((resolve) => setTimeout(resolve, RECORD_PAUSE_MS * tries));
+        result = await recordMatch(this.env, match);
+      }
+      if (!result) console.error(`Ranked match ${state.code} could not be recorded after ${RECORD_TRIES} tries`);
+      if (this.room && this.room.code === state.code) {
+        await this.apply(result ? { type: 'recorded', result, now: Date.now() } : { type: 'record-failed', now: Date.now() });
+      }
+    } finally {
+      this.recording = false;
     }
   }
 }
