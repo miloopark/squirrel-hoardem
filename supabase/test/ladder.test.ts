@@ -175,3 +175,108 @@ describe('record_match', () => {
     expect(await stats(ann)).toMatchObject({ rating: 1000, matches: 0 });
   });
 });
+
+describe('leaderboard', () => {
+  /**
+   * ann: won 2, then lost 1  -> streak 0, best 2, rating a little above 1000
+   * cat: won 1               -> streak 1, best 1, rating above ann's
+   * bob: lost 2              -> streak 0, best 0, lowest rating
+   * dan: never played
+   */
+  async function standings() {
+    const [ann, bob, cat, dan] = [await player('acornado'), await player('bushytail'), await player('sir_scurry'), await player('walnut_wendy')];
+    await record(ann, bob, ann);
+    await record(ann, bob, ann);
+    await record(cat, ann, cat);
+    return { ann, bob, cat, dan };
+  }
+  const board = (kind: string, limit = 50, role: 'anon' | 'authenticated' = 'anon') => db.as(role, null, 'select * from public.leaderboard($1, $2)', [kind, limit]);
+
+  it('can be read without signing in', async () => {
+    await standings();
+    expect(await board('rating')).toHaveLength(3);
+    expect(await board('streak', 50, 'authenticated')).toHaveLength(3);
+  });
+
+  it('leaves out players who have not finished a match', async () => {
+    const { dan } = await standings();
+    expect((await board('rating')).map((row) => row.handle)).not.toContain(dan.handle);
+  });
+
+  it("orders 'streak' by longest streak, then rating", async () => {
+    const { ann, bob, cat } = await standings();
+    expect((await board('streak')).map((row) => [row.rank, row.handle, row.best_streak])).toEqual([
+      [1, ann.handle, 2],
+      [2, cat.handle, 1],
+      [3, bob.handle, 0],
+    ]);
+  });
+
+  it("orders 'rating' by rating", async () => {
+    const { ann, bob, cat } = await standings();
+    const rows = await board('rating');
+    expect(rows.map((row) => row.handle)).toEqual([cat.handle, ann.handle, bob.handle]);
+    expect(rows.map((row) => row.rank)).toEqual([1, 2, 3]);
+    expect(rows[0]!.rating).toBeGreaterThan(rows[1]!.rating);
+    expect(rows[1]!.rating).toBeGreaterThan(rows[2]!.rating);
+  });
+
+  it('gives rank, name, squirrel and standing, and nothing that identifies the person', async () => {
+    const { ann } = await standings();
+    const [top] = await board('streak');
+    expect(Object.keys(top!).sort()).toEqual(['best_streak', 'handle', 'look', 'matches', 'rank', 'rating', 'streak', 'wins']);
+    expect(top).toMatchObject({ handle: ann.handle, look: 1, streak: 0, best_streak: 2, wins: 2, matches: 3 });
+    expect(JSON.stringify(await board('rating'))).not.toContain(ann.id);
+  });
+
+  it('gives between 1 and 100 rows, whatever is asked for', async () => {
+    await db.admin(`
+      with fresh as (insert into auth.users (id) select gen_random_uuid() from generate_series(1, 105) returning id),
+           named as (insert into public.profiles (id, handle) select id, 'squirrel_' || row_number() over () from fresh returning id)
+      insert into public.player_stats (player_id, rating, matches, wins) select id, 1000 + row_number() over (), 1, 1 from named`);
+    expect(await board('rating', 1000)).toHaveLength(100);
+    expect(await board('rating', 7)).toHaveLength(7);
+    expect(await board('rating', 0)).toHaveLength(1);
+    expect(await board('rating', -5)).toHaveLength(1);
+  });
+
+  it('refuses a list it does not know', async () => {
+    await expect(board('money')).rejects.toThrow(/streak or rating/);
+  });
+});
+
+describe('direct access to the tables', () => {
+  const TABLES = ['profiles', 'player_stats', 'matches'];
+  const ATTEMPTS: Record<string, (table: string) => string> = {
+    read: (table) => `select * from public.${table}`,
+    add: (table) => `insert into public.${table} default values`,
+    change: (table) => `update public.${table} set ${table === 'profiles' ? 'look = 1' : table === 'matches' ? 'forfeit = true' : 'rating = 3000'}`,
+    remove: (table) => `delete from public.${table}`,
+  };
+
+  for (const role of ['anon', 'authenticated'] as const) {
+    for (const table of TABLES) {
+      it(`${role} cannot read, add to, change or remove from ${table}`, async () => {
+        const ann = await player('acornado');
+        const bob = await player('bushytail');
+        await record(ann, bob, ann);
+        for (const [what, sql] of Object.entries(ATTEMPTS)) {
+          await expect(db.as(role, role === 'anon' ? null : ann.id, sql(table)), `${role} could ${what} ${table}`).rejects.toThrow(/permission denied/);
+        }
+        expect(await stats(ann)).toMatchObject({ rating: 1016 });
+      });
+    }
+  }
+});
+
+describe('the migration file', () => {
+  it('can be run again without an error and without touching what is saved', async () => {
+    const [ann, bob] = [await player('acornado'), await player('bushytail')];
+    await record(ann, bob, ann);
+    await db.migrate();
+    expect(await stats(ann)).toMatchObject({ rating: 1016, matches: 1, wins: 1, streak: 1, best_streak: 1 });
+    expect(await matchCount()).toBe(1);
+    await expect(db.as('authenticated', ann.id, CALL, [ann.id, bob.id])).rejects.toThrow(/permission denied/);
+    expect((await record(ann, bob, bob)).b.rating_after).toBeGreaterThan(984);
+  });
+});

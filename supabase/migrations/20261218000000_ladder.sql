@@ -238,3 +238,64 @@ $$;
 
 revoke execute on function public.record_match(uuid, uuid, uuid, uuid, integer, integer, boolean, integer) from public, anon, authenticated;
 grant execute on function public.record_match(uuid, uuid, uuid, uuid, integer, integer, boolean, integer) to service_role;
+
+-- ── leaderboard ──────────────────────────────────────────────────────────────
+
+-- The top of the ladder, for anyone, signed in or not.
+--   p_kind 'streak'  longest win streak first, rating to break ties
+--   p_kind 'rating'  highest rating first
+-- Only players who have finished at least one match are listed. Between 1 and
+-- 100 rows come back. No player ids and nothing from auth: a row is a rank, a
+-- squirrel name, a squirrel and a standing.
+create or replace function public.leaderboard(p_kind text, p_limit integer default 50)
+returns table (
+  rank integer,
+  handle text,
+  look integer,
+  rating integer,
+  streak integer,
+  best_streak integer,
+  wins integer,
+  matches integer
+)
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+begin
+  if p_kind is null or p_kind not in ('streak', 'rating') then
+    raise exception 'The leaderboard kind must be streak or rating';
+  end if;
+
+  return query
+    select
+      (row_number() over (
+        order by (case when p_kind = 'streak' then s.best_streak end) desc nulls last, s.rating desc, s.wins desc, p.created_at, p.id
+      ))::integer as place,
+      p.handle, p.look::integer, s.rating, s.streak, s.best_streak, s.wins, s.matches
+    from public.player_stats s
+    join public.profiles p on p.id = s.player_id
+    where s.matches > 0
+    order by place
+    limit least(greatest(coalesce(p_limit, 50), 1), 100);
+end;
+$$;
+
+revoke execute on function public.leaderboard(text, integer) from public;
+grant execute on function public.leaderboard(text, integer) to anon, authenticated, service_role;
+
+create index if not exists player_stats_by_streak_idx on public.player_stats (best_streak desc, rating desc) where matches > 0;
+create index if not exists player_stats_by_rating_idx on public.player_stats (rating desc) where matches > 0;
+
+-- ── Locks ────────────────────────────────────────────────────────────────────
+
+-- Supabase lets browsers reach every table in `public` unless told otherwise.
+-- These tables are reached only through the functions above, so: row-level
+-- security on with no policies (nothing matches), and the browser roles'
+-- table privileges taken away as well. Supabase's advisor will note
+-- "RLS enabled, no policy" for them; that is the intent.
+alter table public.profiles enable row level security;
+alter table public.player_stats enable row level security;
+alter table public.matches enable row level security;
+revoke all on table public.profiles, public.player_stats, public.matches from anon, authenticated;
