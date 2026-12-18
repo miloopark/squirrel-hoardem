@@ -1,4 +1,4 @@
-// Plays a friend-room match in two real browser windows against a running Worker.
+// Plays a friend-room match and a Find a rival match in two real browser windows against a running Worker.
 //   npm run dev -- --var TIME_SCALE:0.5     (in one terminal)
 //   npm run e2e:browser                     (in another)
 // Needs Google Chrome installed. BASE_URL and CHROME_PATH override the defaults.
@@ -27,6 +27,21 @@ const pick = async (page, first, second, lock = true) => {
   await page.click(`#patch .tile:nth-child(${first})`); await page.click(`#patch .tile:nth-child(${second})`);
   if (lock) await page.click('#lock');
 };
+const over = (page) => page.evaluate(() => document.getElementById('end').classList.contains('on'));
+/** Both windows pick and lock every set until the match ends. Returns how many sets were played. */
+async function playOut(a, b) {
+  let sets = 0;
+  for (;;) {
+    await Promise.all([a, b].map((page) => page.waitForFunction(() => document.querySelector('#patch .tile:not([disabled])') || document.getElementById('end').classList.contains('on'), null, { timeout: 40000 })));
+    if ((await over(a)) || (await over(b))) break;
+    await pick(a, 1, 2); await pick(b, 3, 4);
+    await Promise.all([setOver(a), setOver(b)]);
+    await Promise.all([afterReveal(a), afterReveal(b)]);
+    check(++sets <= 9, 'match did not end');
+  }
+  await Promise.all([on(a, 'end'), on(b, 'end')]);
+  return sets;
+}
 const mine = (page) => page.evaluate(() => [...document.querySelectorAll('#patch .tile')].flatMap((tile, i) => (tile.classList.contains('mine') ? [i + 1] : [])));
 
 try {
@@ -76,8 +91,33 @@ try {
 
   // Practice against the House runs with no server at all.
   await bob.click('#play'); await on(bob, 'match'); check((await text(bob, 'themName')) === 'the House', 'practice did not start');
+
+  // Find a rival: two players waiting are matched, see each other's names, and play on the server.
+  await alice.click('#quit'); await on(alice, 'home');
+  await bob.click('#quit'); await on(bob, 'home');
+  const [aliceName, bobName] = [await text(alice, 'myName'), await text(bob, 'myName')];
+  await alice.click('#find'); await on(alice, 'search');
+  await bob.click('#find');
+  await Promise.all([on(alice, 'versus'), on(bob, 'versus')]);
+  check((await text(alice, 'vsName')) === bobName && (await text(bob, 'vsName')) === aliceName, 'rival found shows the wrong names');
+  await Promise.all([on(alice, 'match'), on(bob, 'match')]);
+  check((await text(alice, 'themName')) === bobName && (await text(bob, 'themName')) === aliceName, 'the table shows the wrong rival');
+  check(/^\/m\/[0-9a-f-]{36}$/.test(new URL(alice.url()).pathname), 'a ladder match should live at /m/<id>: ' + alice.url());
+  const ladderSets = await playOut(alice, bob);
+  const ladderTitles = [await text(alice, 'endTitle'), await text(bob, 'endTitle')].sort().join(' / ');
+  check(ladderTitles === 'You lost / You won', 'ladder end screens disagree: ' + ladderTitles);
+  check((await text(alice, 'again')) === 'Find another rival' && (await text(bob, 'again')) === 'Find another rival', 'the ladder end screen should offer another rival, not a rematch');
+
+  // Cancel leaves the queue; a player alone in it is handed to the House.
+  await bob.click('#homeBtn'); await on(bob, 'home');
+  await bob.click('#find'); await on(bob, 'search');
+  await bob.click('#cancel'); await on(bob, 'home');
+  await alice.click('#again'); await on(alice, 'search');
+  await alice.waitForFunction(() => document.getElementById('match').classList.contains('on') && document.getElementById('themName').textContent === 'the House', null, { timeout: 20000 });
+  check(new URL(alice.url()).pathname === '/', 'a House match should not have a match address');
+
   check(pageErrors.length === 0, 'page errors: ' + pageErrors.join(' | '));
-  console.log(`browser e2e passed: room ${code}, ${sets} sets, ${titles}`);
+  console.log(`browser e2e passed: room ${code}, ${sets} sets, ${titles}; ladder ${ladderSets} sets, ${ladderTitles}; House when alone`);
 } finally {
   await browser.close();
 }

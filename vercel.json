@@ -3,5 +3,14 @@
   "framework": null,
   "buildCommand": "npm run build:site -w @hoardem/match",
   "outputDirectory": "apps/match/site",
-  "rewrites": [{ "source": "/r/:code", "destination": "/index.html" }]
+  "rewrites": [
+    {
+      "source": "/r/:code",
+      "destination": "/index.html"
+    },
+    {
+      "source": "/m/:id",
+      "destination": "/index.html"
+    }
+  ]
 }

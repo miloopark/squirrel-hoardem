@@ -103,7 +103,7 @@ const demoCards = [3, 15, 44, 35];
 let demoUp = true;
 demoCards.forEach((card) => { const cv = cardCanvas(); drawCard(cv, card); $('demo').appendChild(cv); });
 setInterval(() => { if (!$('home').classList.contains('on')) return; demoUp = !demoUp; [...$('demo').children].forEach((cv, i) => setTimeout(() => (demoUp ? drawCard(cv, demoCards[i]) : drawMound(cv, TILE_LETTERS[i])), i * 90)); }, 2600);
-function goHome(error = '') { stopTable(); if (location.pathname !== '/') history.replaceState(null, '', '/'); $('homeError').textContent = error; show('home'); }
+function goHome(error = '') { stopTable(); leaveQueue(); if (location.pathname !== '/') history.replaceState(null, '', '/'); $('homeError').textContent = error; show('home'); }
 
 // ── The table: the match screen, driven the same way by a friend room or by practice ──
 const T = { tiles: [], sharedCv: [], picks: [], faceUp: false, picking: false, onLock: null, start: 0, end: 0, lastTick: -1, timers: [], rivalName: '' };
@@ -210,9 +210,9 @@ function showEnd(won, note, sets, again) {
 }
 
 // ── Practice: the House plays in this browser, using the same engine as the server ──
-function practice() {
-  wakeAudio(); leaveRoom(true);
-  const rules = { ...DEFAULT_RULES, memorizeMs: store.window * 1000 }, rng = cryptoRng(), level = { 5: 5, 10: 7, 20: 9 }[store.window];
+function practice(seconds = store.window) {
+  wakeAudio(); leaveRoom(true); leaveQueue();
+  const rules = { ...DEFAULT_RULES, memorizeMs: seconds * 1000 }, rng = cryptoRng(), level = { 5: 5, 10: 7, 20: 9 }[seconds];
   const rival = { name: 'the House', look: 1 + Math.floor(Math.random() * 4) };
   let score = { me: 0, rival: 0 }, setNo = 1;
   const playSet = () => {
@@ -228,7 +228,7 @@ function practice() {
         if (result.winner === 'a') score = { ...score, me: score.me + 1 }; else if (result.winner === 'b') score = { ...score, rival: score.rival + 1 };
         const over = score.me === 2 || score.rival === 2; if (result.winner) setNo += 1;
         showResult({ grid: deal.grid, shared: deal.shared, mine: me.pick, theirs: house.pick, hands: { me: result.hands.a, rival: result.hands.b }, winner: result.winner === null ? null : result.winner === 'a' ? 'me' : 'rival', reason: result.reason, best: result.best.pick, score,
-          next: over ? { label: 'See result', action: () => showEnd(score.me === 2, score.me === 2 ? 'You out-remembered the House.' : 'The House remembered more this time.', 'Sets: ' + score.me + ' to ' + score.rival, { label: 'Play again', action: practice }) } : { label: 'Next set', action: playSet } });
+          next: over ? { label: 'See result', action: () => showEnd(score.me === 2, score.me === 2 ? 'You out-remembered the House.' : 'The House remembered more this time.', 'Sets: ' + score.me + ' to ' + score.rival, { label: 'Play again', action: () => practice(seconds) }) } : { label: 'Next set', action: playSet } });
       };
       showPick(deal.shared, opened + rules.pickMs, (tiles) => { mine = { pick: tiles, lockMs: Date.now() - opened }; later(finish, Math.max(400, Math.min(1800, house.lockMs - mine.lockMs))); }, false, false);
       later(rivalLocked, house.lockMs); later(finish, rules.pickMs);
@@ -236,9 +236,39 @@ function practice() {
   };
   playSet();
 }
-$('play').addEventListener('click', practice);
+$('play').addEventListener('click', () => practice());
 
-// ── Friend rooms: the server deals, times and scores; this only draws what it sends ──
+// ── Find a rival: the queue pairs two waiting players and names their match ──
+const VERSUS_MS = 1800, LADDER_SECONDS = 20;
+let queue = null;
+function leaveQueue() { if (!queue) return; const ws = queue; queue = null; try { ws.send(JSON.stringify({ t: 'queue.leave' })); } catch (e) {} try { ws.close(); } catch (e) {} }
+function showVersus(rival) {
+  drawSquirrel($('vsThem'), rival.look); drawSquirrel($('vsMe'), store.look);
+  $('vsName').textContent = rival.name; $('vsThemMeta').textContent = ''; $('vsMeMeta').textContent = store.name;
+  show('versus'); tune([523, 659, 784], 0.09);
+}
+function findRival(note = '') {
+  wakeAudio(); leaveRoom(true); leaveQueue(); stopTable();
+  if (location.pathname !== '/') history.replaceState(null, '', '/');
+  document.querySelector('#search h2').textContent = 'Finding a rival';
+  $('searchNote').textContent = note || 'Looking for anyone who is digging right now.';
+  $('cancel').onclick = () => goHome();
+  show('search');
+  const ws = new WebSocket(SERVER.replace(/^http/, 'ws') + '/api/queue/ws?pid=' + store.pid + '&name=' + encodeURIComponent(store.name) + '&look=' + store.look);
+  queue = ws;
+  ws.addEventListener('message', (event) => {
+    if (queue !== ws) return;
+    const m = JSON.parse(event.data);
+    queue = null; // every message from the queue is its last word
+    if (m.t === 'match.found') { showVersus(m.rival); enterRoom(m.matchId, 0, true); }
+    else if (m.t === 'queue.empty') { $('searchNote').textContent = 'Nobody else is digging right now. The House sits in: practice, no points.'; later(() => practice(LADDER_SECONDS), 2400); }
+    else goHome(m.t === 'room.closed' ? 'Find a rival is open in another tab.' : 'The queue sent something unexpected. Try again.');
+  });
+  ws.addEventListener('close', () => { if (queue === ws) { queue = null; goHome('Could not reach the match server. Try again.'); } });
+}
+$('find').addEventListener('click', () => findRival());
+
+// ── Rooms: the server deals, times and scores; this only draws what it sends ──
 let net = null;
 const validCode = (text) => { const code = String(text).trim().toUpperCase(); return /^[BCDFGHJKLMNPQRSTVWXZ]{4}$/.test(code) ? code : null; };
 function leaveRoom(quiet) { if (!net) return; const { ws } = net; net = null; try { ws.close(); } catch (e) {} if (!quiet) goHome(); }
@@ -251,23 +281,31 @@ async function makeRoom() {
   } catch (e) { $('homeError').textContent = 'Could not make a room. Check your connection and try again.'; }
   $('friend').disabled = false;
 }
-function enterRoom(code, retries = 0) {
-  stopTable(); history.replaceState(null, '', '/r/' + code);
-  const ws = new WebSocket(SERVER.replace(/^http/, 'ws') + '/api/rooms/' + code + '/ws?pid=' + store.pid + '&name=' + encodeURIComponent(store.name) + '&look=' + store.look);
-  net = { ws, code, seat: null, rival: null, score: { a: 0, b: 0 }, set: 1, offset: 0, opened: false, retries };
-  $('searchSq') && show('search'); document.querySelector('#search h2').textContent = 'Joining room ' + code; $('searchNote').textContent = ''; $('cancel').onclick = () => leaveRoom();
+/** Connects to a friend room (by its code) or, with ladder true, to the match the queue made (by its id). */
+function enterRoom(code, retries = 0, ladder = false) {
+  stopTable(); leaveQueue(); history.replaceState(null, '', (ladder ? '/m/' : '/r/') + code);
+  const ws = new WebSocket(SERVER.replace(/^http/, 'ws') + '/api/' + (ladder ? 'matches/' : 'rooms/') + code + '/ws?pid=' + store.pid + '&name=' + encodeURIComponent(store.name) + '&look=' + store.look);
+  // Fresh from the queue, the rival-found screen stays up for a moment before the table takes over.
+  const fromQueue = ladder && $('versus').classList.contains('on');
+  net = { ws, code, ladder, seat: null, rival: null, score: { a: 0, b: 0 }, set: 1, offset: 0, opened: false, retries, started: false, over: false, holdUntil: fromQueue ? Date.now() + VERSUS_MS : 0 };
+  if (!fromQueue) { show('search'); document.querySelector('#search h2').textContent = ladder ? 'Rejoining your match' : 'Joining room ' + code; $('searchNote').textContent = ''; $('cancel').onclick = () => leaveRoom(); }
   ws.addEventListener('open', () => { if (net && net.ws === ws) { net.opened = true; net.retries = 0; } });
-  ws.addEventListener('message', (event) => { if (net && net.ws === ws) onServer(JSON.parse(event.data)); });
+  ws.addEventListener('message', (event) => {
+    if (!net || net.ws !== ws) return;
+    const message = JSON.parse(event.data), wait = net.holdUntil - Date.now();
+    net.offset = message.now - Date.now(); // measured on arrival, not when a held message is finally shown
+    if (wait > 0) setTimeout(() => { if (net && net.ws === ws) onServer(message); }, wait); else onServer(message);
+  });
   ws.addEventListener('close', () => {
-    if (!net || net.ws !== ws) return; // we left on purpose, or a newer socket took over
-    if (!net.opened) { net = null; goHome('No room with the code ' + code + '. Check the letters or ask for a new one.'); }
-    else if (net.retries < 5) { $('themLine').textContent = 'reconnecting'; const again = net.retries + 1; setTimeout(() => { if (net && net.ws === ws) enterRoom(code, again); }, 800 * again); }
-    else { net = null; goHome('Lost the connection to the room.'); }
+    if (!net || net.ws !== ws || net.over) return; // we left on purpose, a newer socket took over, or the match is finished
+    if (!net.opened) { net = null; goHome(ladder ? 'That match is over.' : 'No room with the code ' + code + '. Check the letters or ask for a new one.'); }
+    else if (net.retries < 5) { $('themLine').textContent = 'reconnecting'; const again = net.retries + 1; setTimeout(() => { if (net && net.ws === ws) enterRoom(code, again, ladder); }, 800 * again); }
+    else { net = null; goHome('Lost the connection to the ' + (ladder ? 'match.' : 'room.')); }
   });
 }
 const mySide = (pair) => ({ me: pair[net.seat], rival: pair[net.seat === 'a' ? 'b' : 'a'] });
 function onServer(m) {
-  net.offset = m.now - Date.now(); const local = (serverTime) => serverTime - net.offset, rival = net.rival ?? { name: 'your friend', look: 1 };
+  const local = (serverTime) => serverTime - net.offset, rival = net.rival ?? { name: 'your friend', look: 1 };
   if (m.t === 'room.joined') {
     net.seat = m.seat; net.rival = m.rival; net.score = m.score;
     if (!m.rival) { $('roomCode').textContent = m.code; $('roomLink').textContent = location.origin + '/r/' + m.code; $('copyLink').textContent = 'Copy link'; show('room'); }
@@ -278,7 +316,7 @@ function onServer(m) {
     else if ($('match').classList.contains('on')) $('themLine').textContent = m.connected ? 'back' : 'lost connection';
     else if ($('end').classList.contains('on')) $('endNote').textContent = rival.name + (m.connected ? ' is back in the room.' : ' left the room.');
   } else if (m.t === 'set.countdown') {
-    net.set = m.set; openTable(rival, mySide(net.score), m.set); say('Get ready', 'Set ' + m.set + ' starts in a moment.'); clock(local(m.startsAt)); tune([392, 523]);
+    net.started = true; net.set = m.set; openTable(rival, mySide(net.score), m.set); say('Get ready', 'Set ' + m.set + ' starts in a moment.'); clock(local(m.startsAt)); tune([392, 523]);
   } else if (m.t === 'set.memorize') {
     if (!$('match').classList.contains('on')) openTable(rival, mySide(net.score), m.set);
     net.set = m.set; $('meLine').textContent = 'set ' + m.set;
@@ -295,13 +333,20 @@ function onServer(m) {
   } else if (m.t === 'match.end') {
     const won = m.winner === net.seat, score = mySide(net.score);
     const note = m.forfeit ? (won ? rival.name + ' left the match.' : 'You were away for a whole set.') : won ? 'You out-remembered ' + rival.name + '.' : rival.name + ' remembered more this time.';
-    showEnd(won, note, 'Sets: ' + score.me + ' to ' + score.rival, { label: 'Rematch', action: () => { net && net.ws.send(JSON.stringify({ t: 'rematch' })); $('again').disabled = true; $('again').textContent = 'Waiting for ' + rival.name; } });
-    net.score = { a: 0, b: 0 };
+    const again = net.ladder
+      ? { label: 'Find another rival', action: () => findRival() }
+      : { label: 'Rematch', action: () => { net && net.ws.send(JSON.stringify({ t: 'rematch' })); $('again').disabled = true; $('again').textContent = 'Waiting for ' + rival.name; } };
+    showEnd(won, note, 'Sets: ' + score.me + ' to ' + score.rival, again);
+    net.score = { a: 0, b: 0 }; net.over = net.ladder;
   } else if (m.t === 'room.rematch') {
     if (m.by !== net.seat && !$('again').disabled) $('endNote').textContent = rival.name + ' wants a rematch.';
   } else if (m.t === 'room.closed') {
-    const why = { full: 'That room already has two players.', expired: 'That room has closed.', replaced: 'This room is open in another tab.' }[m.reason];
-    net = null; goHome(why);
+    const { ladder, started, over } = net;
+    net = null;
+    if (ladder && over) return; // a finished ladder match closes by itself; stay on the result
+    if (ladder && m.reason === 'expired' && !started) return findRival('Your rival did not show up. Looking again.');
+    const room = ladder ? 'match' : 'room';
+    goHome({ full: ladder ? 'That match belongs to two other players.' : 'That room already has two players.', expired: 'That ' + room + ' has closed.', replaced: 'This ' + room + ' is open in another tab.' }[m.reason]);
   }
 }
 $('friend').addEventListener('click', makeRoom);
@@ -310,8 +355,10 @@ $('copyLink').addEventListener('click', async () => { try { await navigator.clip
 $('leaveRoom').addEventListener('click', () => leaveRoom());
 $('quit').addEventListener('click', () => { if (net) leaveRoom(); else goHome(); });
 $('homeBtn').addEventListener('click', () => { if (net) leaveRoom(); else goHome(); });
-document.addEventListener('visibilitychange', () => { if (!document.hidden && net && net.ws.readyState > 1) enterRoom(net.code); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden && net && !net.over && net.ws.readyState > 1) enterRoom(net.code, 0, net.ladder); });
 
-// A link like /r/KNRT goes straight to that room.
-const linked = /^\/r\/([^/]+)\/?$/.exec(location.pathname);
+// A link like /r/KNRT goes straight to that room; /m/<id> goes back to a ladder match after a reload.
+const linked = /^\/r\/([^/]+)\/?$/.exec(location.pathname), ladderLink = /^\/m\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/?$/.exec(location.pathname);
 if (linked) { const code = validCode(linked[1]); if (code) enterRoom(code); else goHome('That link does not hold a room code.'); }
+else if (ladderLink) enterRoom(ladderLink[1], 0, true);
+else if (location.pathname !== '/') goHome();

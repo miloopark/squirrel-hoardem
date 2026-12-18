@@ -55,8 +55,9 @@ p,h1,h2,ol{margin:0}
 .seg input:checked+span{background:var(--loam);color:var(--birch)}
 .seg input:focus-visible+span{outline:var(--u) solid var(--jay);outline-offset:var(--u)}
 #home ol{padding-left:1.4em;display:grid;gap:3px;font-size:16px}
-.join{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
-.join input{font:700 22px/1 var(--font);width:5.4em;padding:9px 8px;border:0;text-transform:uppercase;letter-spacing:.12em;color:var(--loam)}
+.rooms{display:flex;align-items:center;gap:6px 12px;flex-wrap:wrap}
+.join{display:flex;align-items:center;gap:8px}
+.join input{font:700 20px/1 var(--font);width:4.4em;padding:9px 8px;border:0;text-transform:uppercase;letter-spacing:.12em;color:var(--loam)}
 #homeError{color:#9B1C12;min-height:1.2em}
 #home .foot{margin-top:auto;flex:none;display:flex;justify-content:space-between;align-items:center;gap:8px;padding-bottom:6px}
 </style>
@@ -66,12 +67,15 @@ p,h1,h2,ol{margin:0}
   <p class="lede">Sixteen cards get buried. Remember where the good ones are.</p>
   <p class="small">You are playing as <b id="myName"></b>.</p>
   <div id="demo" class="box" aria-hidden="true"></div>
-  <button class="btn" id="friend">Play a friend</button>
-  <form id="joinForm" class="join">
-    <label for="codeIn">Have a code?</label>
-    <input id="codeIn" class="box" maxlength="4" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="KNRT">
-    <button class="btn plain" type="submit">Join</button>
-  </form>
+  <button class="btn" id="find">Find a rival</button>
+  <p class="small">Anyone online. The House sits in if nobody is.</p>
+  <div class="rooms">
+    <button class="btn plain" id="friend">Create a room</button>
+    <form id="joinForm" class="join">
+      <input id="codeIn" class="box" maxlength="4" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="CODE" aria-label="Room code from a friend">
+      <button class="btn plain" type="submit">Join</button>
+    </form>
+  </div>
   <p id="homeError" class="small" role="alert"></p>
   <div class="seg" role="radiogroup" aria-label="Memorize window">
     <span>Memorize for</span>
@@ -80,7 +84,7 @@ p,h1,h2,ol{margin:0}
       <label><input type="radio" name="win" id="win10" value="10"><span>10 s</span></label>
       <label><input type="radio" name="win" id="win20" value="20" checked><span>20 s</span></label>
     </div>
-    <span class="small">For rooms you make and for practice.</span>
+    <span class="small">For rooms and practice. Rival matches are 20 s.</span>
   </div>
   <button class="btn plain" id="play">Practice against the House</button>
   <ol>
@@ -88,7 +92,7 @@ p,h1,h2,ol{margin:0}
     <li>Three shared cards turn up on the stump.</li>
     <li>Dig up two from memory. Best five-card hand takes the set; two sets win.</li>
   </ol>
-  <div class="foot"><span class="small">Early build. Friend rooms are live; the House is simulated.</span><button class="btn plain" id="mute" aria-pressed="false">Sound on</button></div>
+  <div class="foot"><span class="small">Early build. Results are not saved yet.</span><button class="btn plain" id="mute" aria-pressed="false">Sound on</button></div>
 </section>
 
 <!-- ───────── Search and versus ───────── -->
@@ -108,7 +112,7 @@ p,h1,h2,ol{margin:0}
 <section id="search" class="screen">
   <canvas id="searchSq" width="16" height="16" aria-hidden="true"></canvas>
   <h2>Finding a rival</h2>
-  <p id="searchNote" aria-live="polite">Looking near your rating</p>
+  <p id="searchNote" aria-live="polite"></p>
   <button class="btn plain" id="cancel">Cancel search</button>
 </section>
 <section id="versus" class="screen">
