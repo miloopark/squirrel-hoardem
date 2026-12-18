@@ -11,6 +11,7 @@
     "typecheck": "tsc --noEmit -p packages/engine && npm run types -w @hoardem/match --silent && tsc --noEmit -p apps/match"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "0.6.3",
     "typescript": "7.1.2",
     "vitest": "5.1.2"
   }
