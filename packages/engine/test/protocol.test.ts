@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { evaluateHand } from '../src/hand';
 import { MAX_CLIENT_MESSAGE_LENGTH, type ServerMessage, parseClientMessage } from '../src/protocol';
+import { DEFAULT_RULES } from '../src/rules';
 
 describe('parseClientMessage', () => {
   it('reads a request to join the queue', () => {
@@ -17,6 +18,10 @@ describe('parseClientMessage', () => {
 
   it('reads a ping', () => {
     expect(parseClientMessage('{"t":"ping","sent":123}')).toEqual({ t: 'ping', sent: 123 });
+  });
+
+  it('reads a request for a rematch', () => {
+    expect(parseClientMessage('{"t":"rematch"}')).toEqual({ t: 'rematch' });
   });
 
   it('drops fields it does not know', () => {
@@ -76,13 +81,18 @@ describe('server messages', () => {
       { t: 'match.found', now, matchId: 'm1', seat: 'a', rival: { name: 'maple_knight', look: 2, rating: 1012, streak: 3 }, house: false },
       { t: 'set.countdown', now, set: 1, startsAt: now + 3000 },
       { t: 'set.memorize', now, set: 1, grid: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], hideAt: now + 20000 },
-      { t: 'set.pick', now, set: 1, shared: [16, 17, 18], lockBy: now + 20000 },
+      { t: 'set.pick', now, set: 1, shared: [16, 17, 18], lockBy: now + 20000, youLocked: false, rivalLocked: false },
       { t: 'set.rivalLocked', now, set: 1 },
       { t: 'set.result', now, set: 1, grid: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], shared: [16, 17, 18], picks: { a: [0, 1], b: [2, 3] }, hands: { a: hand, b: hand }, winner: null, reason: 'dead-heat', best: [0, 1], score: { a: 0, b: 0 } },
-      { t: 'match.end', now, winner: 'a', rating: { before: 1000, after: 1012 }, streak: { before: 0, after: 1 } },
+      { t: 'match.end', now, winner: 'a', forfeit: false, rating: { before: 1000, after: 1012 }, streak: { before: 0, after: 1 } },
+      { t: 'match.end', now, winner: 'b', forfeit: true },
       { t: 'pong', now, sent: 5 },
+      { t: 'room.joined', now, code: 'KNRT', seat: 'a', rules: DEFAULT_RULES, rival: null, rivalConnected: false, score: { a: 0, b: 0 } },
+      { t: 'room.rival', now, rival: { name: 'hazel', look: 1 }, connected: true },
+      { t: 'room.rematch', now, by: 'b' },
+      { t: 'room.closed', now, reason: 'expired' },
     ];
-    expect(match.map((message) => message.t)).toEqual(['match.found', 'set.countdown', 'set.memorize', 'set.pick', 'set.rivalLocked', 'set.result', 'match.end', 'pong']);
+    expect(match.map((message) => message.t)).toEqual(['match.found', 'set.countdown', 'set.memorize', 'set.pick', 'set.rivalLocked', 'set.result', 'match.end', 'match.end', 'pong', 'room.joined', 'room.rival', 'room.rematch', 'room.closed']);
     expect(match.every((message) => message.now === now)).toBe(true);
   });
 });

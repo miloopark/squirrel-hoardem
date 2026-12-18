@@ -1,0 +1,190 @@
+import { DurableObject } from 'cloudflare:workers';
+import { type Rng, cryptoRng, parseClientMessage } from '@hoardem/engine';
+import { makeCode, normalizeCode } from './codes';
+import { type PlayerInfo, type RoomEvent, type RoomState, createRoom, step } from './room';
+
+const MAX_NAME_LENGTH = 20;
+const LOOKS = 5;
+const OPEN = 1;
+
+/** TIME_SCALE shortens every timer for tests. Anything outside (0, 1] means real time. */
+function timeScale(env: Env): number {
+  const scale = Number(env.TIME_SCALE);
+  return Number.isFinite(scale) && scale > 0 && scale <= 1 ? scale : 1;
+}
+
+/** Reads who is connecting from the socket address. Null if anything is missing or malformed. */
+function readPlayer(url: URL): PlayerInfo | null {
+  const pid = url.searchParams.get('pid') ?? '';
+  const name = (url.searchParams.get('name') ?? '').replace(/[^\p{L}\p{N} _.-]/gu, '').trim();
+  const look = Number(url.searchParams.get('look') ?? '0');
+  if (!/^[A-Za-z0-9_-]{8,64}$/.test(pid)) return null;
+  if (name.length < 1 || name.length > MAX_NAME_LENGTH) return null;
+  if (!Number.isInteger(look) || look < 0 || look >= LOOKS) return null;
+  return { pid, name, look };
+}
+
+/**
+ * One friend room. All the rules live in step() (see room.ts); this class only
+ * connects it to the outside world: sockets in, messages out, an alarm for the
+ * next deadline, and storage so the room survives being put to sleep.
+ */
+export class MatchRoom extends DurableObject<Env> {
+  /** undefined until loaded from storage; null when there is no room under this code. */
+  private room: RoomState | null | undefined;
+  private readonly rng: Rng = cryptoRng();
+
+  private async load(): Promise<RoomState | null> {
+    if (this.room === undefined) this.room = (await this.ctx.storage.get<RoomState>('room')) ?? null;
+    return this.room;
+  }
+
+  async fetch(request: Request): Promise<Response> {
+    const url = new URL(request.url);
+    const room = await this.load();
+
+    if (request.method === 'POST' && url.pathname === '/init') {
+      if (room) return new Response('That code is in use', { status: 409 });
+      const { code, memorizeMs } = (await request.json()) as { code: string; memorizeMs: number };
+      const fresh = createRoom(code, memorizeMs, Date.now());
+      const scale = timeScale(this.env);
+      for (const timer of ['countdownMs', 'memorizeMs', 'pickMs', 'revealMs', 'deadHeatMs'] as const) {
+        fresh.rules[timer] = Math.round(fresh.rules[timer] * scale);
+      }
+      this.room = fresh;
+      await this.ctx.storage.put('room', fresh);
+      await this.ctx.storage.setAlarm(fresh.expiresAt);
+      return new Response(null, { status: 201 });
+    }
+
+    if (request.headers.get('Upgrade') !== 'websocket') return new Response('Expected a WebSocket', { status: 426 });
+    if (!room) return new Response('No such room', { status: 404 });
+    const player = readPlayer(url);
+    if (!player) return new Response('Missing or malformed player details', { status: 400 });
+
+    // A newer tab for the same player takes over from the older one.
+    for (const older of this.socketsOf(player.pid)) {
+      older.send(JSON.stringify({ t: 'room.closed', reason: 'replaced', now: Date.now() }));
+      older.close(4001, 'replaced');
+    }
+
+    const [client, server] = Object.values(new WebSocketPair()) as [WebSocket, WebSocket];
+    this.ctx.acceptWebSocket(server);
+    server.serializeAttachment({ pid: player.pid });
+    await this.apply({ type: 'join', player, now: Date.now() }, server);
+    return new Response(null, { status: 101, webSocket: client });
+  }
+
+  async webSocketMessage(ws: WebSocket, raw: string | ArrayBuffer): Promise<void> {
+    if (!(await this.load())) return;
+    const message = parseClientMessage(raw);
+    const pid = this.pidOf(ws);
+    if (message && pid) await this.apply({ type: 'message', pid, message, now: Date.now() });
+  }
+
+  async webSocketClose(ws: WebSocket): Promise<void> {
+    await this.left(ws);
+    try {
+      ws.close(1000, 'closed');
+    } catch {
+      // already closed on our side
+    }
+  }
+
+  async webSocketError(ws: WebSocket): Promise<void> {
+    await this.left(ws);
+  }
+
+  async alarm(): Promise<void> {
+    if (await this.load()) await this.apply({ type: 'alarm', now: Date.now() });
+  }
+
+  private pidOf(ws: WebSocket): string | null {
+    return (ws.deserializeAttachment() as { pid?: string } | null)?.pid ?? null;
+  }
+
+  private socketsOf(pid: string): WebSocket[] {
+    return this.ctx.getWebSockets().filter((ws) => ws.readyState === OPEN && this.pidOf(ws) === pid);
+  }
+
+  /** A socket went away. The player has only left if no other socket of theirs is still open. */
+  private async left(ws: WebSocket): Promise<void> {
+    const pid = this.pidOf(ws);
+    if (!pid || !(await this.load())) return;
+    if (this.socketsOf(pid).some((other) => other !== ws)) return;
+    await this.apply({ type: 'leave', pid, now: Date.now() });
+  }
+
+  /** Runs one event through the state machine, then does what it asked for and saves the result. */
+  private async apply(event: RoomEvent, joining?: WebSocket): Promise<void> {
+    const { state, effects } = step(this.room!, event, this.rng);
+    this.room = state;
+
+    for (const effect of effects) {
+      if (effect.type === 'send') {
+        const player = state.seats[effect.seat];
+        if (player) for (const ws of this.socketsOf(player.pid)) ws.send(JSON.stringify(effect.message));
+      } else if (effect.type === 'reject') {
+        joining?.send(JSON.stringify(effect.message));
+        joining?.close(4000, 'refused');
+      } else if (effect.at === null) {
+        await this.ctx.storage.deleteAlarm();
+      } else {
+        await this.ctx.storage.setAlarm(effect.at);
+      }
+    }
+
+    if (state.phase === 'closed') {
+      for (const ws of this.ctx.getWebSockets()) {
+        try {
+          ws.close(4002, 'room closed');
+        } catch {
+          // already closed
+        }
+      }
+      await this.ctx.storage.deleteAll();
+      this.room = null;
+    } else {
+      await this.ctx.storage.put('room', state);
+    }
+  }
+}
+
+function roomFor(env: Env, code: string) {
+  return env.ROOM.get(env.ROOM.idFromName(code));
+}
+
+export default {
+  async fetch(request: Request, env: Env): Promise<Response> {
+    const url = new URL(request.url);
+
+    // Make a room: POST /api/rooms { memorizeMs } -> { code }
+    if (url.pathname === '/api/rooms' && request.method === 'POST') {
+      let memorizeMs = 20000;
+      try {
+        const body = (await request.json()) as { memorizeMs?: unknown };
+        if (typeof body.memorizeMs === 'number') memorizeMs = body.memorizeMs;
+      } catch {
+        // no body or not JSON: keep the default
+      }
+      const rng = cryptoRng();
+      for (let attempt = 0; attempt < 6; attempt++) {
+        const code = makeCode(rng);
+        const made = await roomFor(env, code).fetch('https://room/init', { method: 'POST', body: JSON.stringify({ code, memorizeMs }) });
+        if (made.status === 201) return Response.json({ code });
+      }
+      return Response.json({ error: 'Could not make a room. Try again.' }, { status: 503 });
+    }
+
+    // Join a room: GET /api/rooms/KNRT/ws?pid=...&name=...&look=...
+    const socket = /^\/api\/rooms\/([^/]{1,16})\/ws$/.exec(url.pathname);
+    if (socket) {
+      const code = normalizeCode(socket[1]);
+      if (!code) return new Response('No such room', { status: 404 });
+      return roomFor(env, code).fetch(request);
+    }
+
+    if (url.pathname.startsWith('/api/')) return new Response('Not found', { status: 404 });
+    return env.ASSETS.fetch(request);
+  },
+} satisfies ExportedHandler<Env>;

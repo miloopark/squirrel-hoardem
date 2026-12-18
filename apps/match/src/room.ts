@@ -1,0 +1,285 @@
+import {
+  type ClientMessage,
+  DEFAULT_RULES,
+  type Deal,
+  type Lock,
+  type MatchScore,
+  type Phase,
+  type RivalCard,
+  type Rng,
+  type Rules,
+  type Seat,
+  type ServerMessage,
+  applySet,
+  completePick,
+  dealSet,
+  matchWinner,
+  newScore,
+  phaseMs,
+  resolveSet,
+} from '@hoardem/engine';
+
+/**
+ * A friend room as a state machine. `step` takes the room as it is, one thing
+ * that happened, and returns the room as it now is plus what to do about it.
+ * It never reads the clock, never sends anything and never changes its input,
+ * so the whole match can be tested without a server.
+ */
+
+export interface PlayerInfo {
+  /** A random id the player's browser keeps, so a reconnect gets the same seat. */
+  pid: string;
+  name: string;
+  look: number;
+}
+
+export interface SeatState extends PlayerInfo {
+  connected: boolean;
+}
+
+/** waiting: fewer than two players. over: match finished, a rematch is possible. closed: the room is gone. */
+export type RoomPhase = 'waiting' | Phase | 'over' | 'closed';
+
+/** Everything about a room. Plain JSON, so it can be saved and loaded as is. */
+export interface RoomState {
+  code: string;
+  rules: Rules;
+  phase: RoomPhase;
+  phaseStartedAt: number;
+  /** When the current phase ends, or null when nothing is timed (waiting, over, closed). */
+  phaseEndsAt: number | null;
+  /** When an idle room closes itself. */
+  expiresAt: number;
+  seats: Record<Seat, SeatState | null>;
+  score: MatchScore;
+  /** The set being played, counting from 1. A dead heat replays the same number. */
+  set: number;
+  deal: Deal | null;
+  locks: Record<Seat, Lock | null>;
+  /** Who was already disconnected when this set began. Used to spot a player who missed a whole set. */
+  absentAtStart: Record<Seat, boolean>;
+  replay: boolean;
+  lastResult: Extract<ServerMessage, { t: 'set.result' }> | null;
+  winner: Seat | null;
+  forfeit: boolean;
+  rematch: Record<Seat, boolean>;
+}
+
+export type RoomEvent =
+  | { type: 'join'; player: PlayerInfo; now: number }
+  | { type: 'leave'; pid: string; now: number }
+  | { type: 'message'; pid: string; message: ClientMessage; now: number }
+  | { type: 'alarm'; now: number };
+
+export type RoomEffect =
+  | { type: 'send'; seat: Seat; message: ServerMessage }
+  /** Tell a connection that has no seat why, then close it. */
+  | { type: 'reject'; pid: string; message: ServerMessage }
+  /** When to wake the room next, or null to cancel any alarm. Exactly one per step. */
+  | { type: 'alarm'; at: number | null };
+
+export const ROOM_IDLE_MS = 10 * 60 * 1000;
+export const MEMORIZE_CHOICES: readonly number[] = [5000, 10000, 20000];
+
+const SEATS: readonly Seat[] = ['a', 'b'];
+const other = (seat: Seat): Seat => (seat === 'a' ? 'b' : 'a');
+
+/** A server message before it is stamped with the clock. */
+type Body = ServerMessage extends infer M ? (M extends { now: number } ? Omit<M, 'now'> : never) : never;
+
+export function createRoom(code: string, memorizeMs: number, now: number): RoomState {
+  return {
+    code,
+    rules: { ...DEFAULT_RULES, memorizeMs: MEMORIZE_CHOICES.includes(memorizeMs) ? memorizeMs : DEFAULT_RULES.memorizeMs },
+    phase: 'waiting',
+    phaseStartedAt: now,
+    phaseEndsAt: null,
+    expiresAt: now + ROOM_IDLE_MS,
+    seats: { a: null, b: null },
+    score: newScore(),
+    set: 0,
+    deal: null,
+    locks: { a: null, b: null },
+    absentAtStart: { a: false, b: false },
+    replay: false,
+    lastResult: null,
+    winner: null,
+    forfeit: false,
+    rematch: { a: false, b: false },
+  };
+}
+
+export function step(input: RoomState, event: RoomEvent, rng: Rng): { state: RoomState; effects: RoomEffect[] } {
+  const state = JSON.parse(JSON.stringify(input)) as RoomState;
+  const effects: RoomEffect[] = [];
+  const { now } = event;
+
+  const send = (seat: Seat, body: Body) => effects.push({ type: 'send', seat, message: { ...body, now } as ServerMessage });
+  const both = (body: Body) => SEATS.forEach((seat) => send(seat, body));
+  const seatOf = (pid: string): Seat | null => SEATS.find((seat) => state.seats[seat]?.pid === pid) ?? null;
+  const connected = (seat: Seat): boolean => state.seats[seat]?.connected ?? false;
+  const cardOf = (seat: Seat): RivalCard | null => {
+    const player = state.seats[seat];
+    return player ? { name: player.name, look: player.look } : null;
+  };
+
+  const startPhase = (phase: Phase) => {
+    state.phase = phase;
+    state.phaseStartedAt = now;
+    state.phaseEndsAt = now + phaseMs(phase, state.rules);
+  };
+
+  const startSet = () => {
+    if (!state.replay) state.set += 1;
+    state.replay = false;
+    state.deal = null;
+    state.locks = { a: null, b: null };
+    state.lastResult = null;
+    state.absentAtStart = { a: !connected('a'), b: !connected('b') };
+    startPhase('countdown');
+    both({ t: 'set.countdown', set: state.set, startsAt: state.phaseEndsAt! });
+  };
+
+  const pickMessage = (seat: Seat): Body => ({
+    t: 'set.pick',
+    set: state.set,
+    shared: state.deal!.shared,
+    lockBy: state.phaseEndsAt!,
+    youLocked: state.locks[seat] !== null,
+    rivalLocked: state.locks[other(seat)] !== null,
+  });
+
+  /** What a player who has just (re)joined needs for the phase in progress, and nothing they should not see. */
+  const catchUp = (seat: Seat) => {
+    if (state.phase === 'countdown') send(seat, { t: 'set.countdown', set: state.set, startsAt: state.phaseEndsAt! });
+    else if (state.phase === 'memorize') send(seat, { t: 'set.memorize', set: state.set, grid: state.deal!.grid, hideAt: state.phaseEndsAt! });
+    else if (state.phase === 'pick') send(seat, pickMessage(seat));
+    else if (state.phase === 'reveal' && state.lastResult) send(seat, state.lastResult);
+    else if (state.phase === 'over' && state.winner) send(seat, { t: 'match.end', winner: state.winner, forfeit: state.forfeit });
+  };
+
+  const endMatch = () => {
+    state.phase = 'over';
+    state.phaseEndsAt = null;
+    state.rematch = { a: false, b: false };
+    state.expiresAt = now + ROOM_IDLE_MS;
+    both({ t: 'match.end', winner: state.winner!, forfeit: state.forfeit });
+  };
+
+  const close = () => {
+    both({ t: 'room.closed', reason: 'expired' });
+    state.phase = 'closed';
+    state.phaseEndsAt = null;
+  };
+
+  const resolve = () => {
+    const missedWholeSet = (seat: Seat) => state.absentAtStart[seat] && !connected(seat) && state.locks[seat] === null;
+    if (missedWholeSet('a') && missedWholeSet('b')) return close();
+    for (const seat of SEATS) {
+      if (missedWholeSet(seat)) {
+        state.winner = other(seat);
+        state.forfeit = true;
+        return endMatch();
+      }
+    }
+
+    const deal = state.deal!;
+    const outOfTime = (): Lock => ({ pick: completePick([], rng), lockMs: state.rules.pickMs });
+    const locks = { a: state.locks.a ?? outOfTime(), b: state.locks.b ?? outOfTime() };
+    const result = resolveSet(deal, locks, state.rules);
+
+    state.score = applySet(state.score, result);
+    state.replay = result.winner === null;
+    state.winner = matchWinner(state.score, state.rules);
+    startPhase('reveal');
+    state.lastResult = {
+      t: 'set.result',
+      now,
+      set: state.set,
+      grid: deal.grid,
+      shared: deal.shared,
+      picks: { a: locks.a.pick, b: locks.b.pick },
+      hands: result.hands,
+      winner: result.winner,
+      reason: result.reason,
+      best: result.best.pick,
+      score: state.score,
+    };
+    both(state.lastResult);
+  };
+
+  if (event.type === 'join') {
+    const { player } = event;
+    let seat = seatOf(player.pid);
+    if (state.phase === 'closed') {
+      effects.push({ type: 'reject', pid: player.pid, message: { t: 'room.closed', reason: 'expired', now } });
+    } else if (!seat && state.seats.a && state.seats.b) {
+      effects.push({ type: 'reject', pid: player.pid, message: { t: 'room.closed', reason: 'full', now } });
+    } else {
+      seat ??= state.seats.a ? 'b' : 'a';
+      state.seats[seat] = { ...player, connected: true };
+      state.expiresAt = now + ROOM_IDLE_MS;
+      const rival = other(seat);
+      send(seat, { t: 'room.joined', code: state.code, seat, rules: state.rules, rival: cardOf(rival), rivalConnected: connected(rival), score: state.score });
+      if (state.seats[rival]) send(rival, { t: 'room.rival', rival: cardOf(seat), connected: true });
+      if (state.phase === 'waiting' && connected('a') && connected('b')) startSet();
+      else catchUp(seat);
+    }
+  } else if (event.type === 'leave') {
+    const seat = seatOf(event.pid);
+    if (seat && state.phase !== 'closed') {
+      state.seats[seat] = { ...state.seats[seat]!, connected: false };
+      send(other(seat), { t: 'room.rival', rival: cardOf(seat), connected: false });
+    }
+  } else if (event.type === 'message') {
+    const seat = seatOf(event.pid);
+    const { message } = event;
+    if (!seat || state.phase === 'closed') {
+      // not a player in this room: say nothing
+    } else if (message.t === 'ping') {
+      send(seat, { t: 'pong', sent: message.sent });
+    } else if (message.t === 'pick.lock') {
+      if (state.phase === 'pick' && message.set === state.set && !state.locks[seat]) {
+        state.locks[seat] = { pick: message.tiles, lockMs: now - state.phaseStartedAt };
+        send(other(seat), { t: 'set.rivalLocked', set: state.set });
+        if (state.locks.a && state.locks.b) resolve();
+      }
+    } else if (message.t === 'rematch') {
+      if (state.phase === 'over' && !state.rematch[seat]) {
+        state.rematch[seat] = true;
+        state.expiresAt = now + ROOM_IDLE_MS;
+        both({ t: 'room.rematch', by: seat });
+        if (state.rematch.a && state.rematch.b) {
+          state.score = newScore();
+          state.set = 0;
+          state.winner = null;
+          state.forfeit = false;
+          state.replay = false;
+          startSet();
+        }
+      }
+    }
+  } else if (state.phase !== 'closed') {
+    // alarm
+    if (state.phaseEndsAt !== null && now >= state.phaseEndsAt) {
+      if (state.phase === 'countdown') {
+        state.deal = dealSet(rng);
+        startPhase('memorize');
+        both({ t: 'set.memorize', set: state.set, grid: state.deal.grid, hideAt: state.phaseEndsAt! });
+      } else if (state.phase === 'memorize') {
+        startPhase('pick');
+        SEATS.forEach((seat) => send(seat, pickMessage(seat)));
+      } else if (state.phase === 'pick') {
+        resolve();
+      } else if (state.phase === 'reveal') {
+        if (state.winner) endMatch();
+        else startSet();
+      }
+    } else if (state.phaseEndsAt === null && now >= state.expiresAt) {
+      close();
+    }
+  }
+
+  effects.push({ type: 'alarm', at: state.phase === 'closed' ? null : (state.phaseEndsAt ?? state.expiresAt) });
+  return { state, effects };
+}

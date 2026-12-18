@@ -1,0 +1,398 @@
+import { type ClientMessage, type Rng, type Seat, type ServerMessage, type TilePick, bestPick, isValidPick, scorePick, seededRng } from '@hoardem/engine';
+import { describe, expect, it } from 'vitest';
+import { ROOM_IDLE_MS, type RoomEvent, type RoomState, createRoom, step } from '../src/room';
+
+type Of<T extends ServerMessage['t']> = Extract<ServerMessage, { t: T }>;
+
+function deepFreeze<T>(value: T): T {
+  if (value && typeof value === 'object' && !Object.isFrozen(value)) {
+    Object.freeze(value);
+    for (const inner of Object.values(value)) deepFreeze(inner);
+  }
+  return value;
+}
+
+/** Drives the state machine the way the Durable Object does, with a clock the test controls. */
+class Table {
+  now = 1_000_000;
+  rng: Rng = seededRng(7);
+  state: RoomState;
+  sent: Record<Seat, ServerMessage[]> = { a: [], b: [] };
+  rejected: { pid: string; message: ServerMessage }[] = [];
+  alarmAt: number | null;
+
+  constructor(memorizeMs = 5000) {
+    this.state = createRoom('KNRT', memorizeMs, this.now);
+    this.alarmAt = this.state.expiresAt;
+  }
+  apply(event: RoomEvent) {
+    // frozen input: any attempt by step() to change it in place throws
+    const result = step(deepFreeze(this.state), event, this.rng);
+    this.state = result.state;
+    expect(result.effects.filter((effect) => effect.type === 'alarm')).toHaveLength(1);
+    for (const effect of result.effects) {
+      if (effect.type === 'send') this.sent[effect.seat].push(effect.message);
+      else if (effect.type === 'reject') this.rejected.push(effect);
+      else this.alarmAt = effect.at;
+    }
+  }
+  join(pid: string) {
+    this.apply({ type: 'join', player: { pid, name: pid, look: 1 }, now: this.now });
+  }
+  leave(pid: string) {
+    this.apply({ type: 'leave', pid, now: this.now });
+  }
+  say(pid: string, message: ClientMessage) {
+    this.apply({ type: 'message', pid, message, now: this.now });
+  }
+  lock(pid: string, tiles: TilePick, set = this.state.set) {
+    this.say(pid, { t: 'pick.lock', set, tiles });
+  }
+  wait(ms: number) {
+    this.now += ms;
+  }
+  /** Jumps to the next alarm and fires it. */
+  tick() {
+    if (this.alarmAt === null) throw new Error('no alarm is set');
+    this.now = this.alarmAt;
+    this.apply({ type: 'alarm', now: this.now });
+  }
+  last<T extends ServerMessage['t']>(seat: Seat, t: T): Of<T> {
+    const found = [...this.sent[seat]].reverse().find((message) => message.t === t);
+    if (!found) throw new Error(`no ${t} was sent to seat ${seat}`);
+    return found as Of<T>;
+  }
+  count(seat: Seat, t: ServerMessage['t']) {
+    return this.sent[seat].filter((message) => message.t === t).length;
+  }
+  clear() {
+    this.sent = { a: [], b: [] };
+  }
+  /** Both players lock so that the given seat wins the set outright. */
+  playSet(winner: Seat) {
+    const deal = this.state.deal!;
+    let worst: TilePick = [0, 1];
+    for (let i = 0; i < 16; i++)
+      for (let j = i + 1; j < 16; j++) if (scorePick(deal, [i, j]).score < scorePick(deal, worst).score) worst = [i, j];
+    this.lock(winner === 'a' ? 'ann' : 'bob', bestPick(deal).pick);
+    this.lock(winner === 'a' ? 'bob' : 'ann', worst);
+  }
+  /** From the end of one set's reveal to the next set's pick phase. */
+  toNextPick() {
+    this.tick(); // reveal ends, countdown starts
+    this.tick(); // cards face up
+    this.tick(); // cards buried
+  }
+}
+
+const seated = (memorizeMs = 5000) => {
+  const t = new Table(memorizeMs);
+  t.join('ann');
+  t.join('bob');
+  return t;
+};
+const atMemorize = () => {
+  const t = seated();
+  t.tick();
+  return t;
+};
+const atPick = () => {
+  const t = atMemorize();
+  t.tick();
+  return t;
+};
+
+describe('joining a room', () => {
+  it('seats the first player and waits', () => {
+    const t = new Table();
+    t.join('ann');
+    expect(t.last('a', 'room.joined')).toMatchObject({ code: 'KNRT', seat: 'a', rival: null, rivalConnected: false, score: { a: 0, b: 0 } });
+    expect(t.state.phase).toBe('waiting');
+    expect(t.alarmAt).toBe(t.now + ROOM_IDLE_MS);
+  });
+
+  it('starts the countdown when the second player arrives', () => {
+    const t = seated();
+    expect(t.last('b', 'room.joined')).toMatchObject({ seat: 'b', rival: { name: 'ann', look: 1 }, rivalConnected: true });
+    expect(t.last('a', 'room.rival')).toMatchObject({ rival: { name: 'bob' }, connected: true });
+    expect(t.last('a', 'set.countdown')).toMatchObject({ set: 1, startsAt: t.now + 3000 });
+    expect(t.last('b', 'set.countdown')).toMatchObject({ set: 1, startsAt: t.now + 3000 });
+    expect(t.state.phase).toBe('countdown');
+    expect(t.alarmAt).toBe(t.now + 3000);
+  });
+
+  it('refuses a third player', () => {
+    const t = seated();
+    t.join('cat');
+    expect(t.rejected).toHaveLength(1);
+    expect(t.rejected[0]).toMatchObject({ pid: 'cat', message: { t: 'room.closed', reason: 'full' } });
+    expect(t.state.seats.a?.pid).toBe('ann');
+    expect(t.state.seats.b?.pid).toBe('bob');
+  });
+
+  it('lets a second tab with the same id keep its own seat', () => {
+    const t = new Table();
+    t.join('ann');
+    t.join('ann');
+    expect(t.rejected).toHaveLength(0);
+    expect(t.state.seats.b).toBeNull();
+    expect(t.count('a', 'room.joined')).toBe(2);
+  });
+
+  it('uses the memorize window the host chose, or 20 seconds if it is not on the list', () => {
+    expect(createRoom('KNRT', 5000, 0).rules.memorizeMs).toBe(5000);
+    expect(createRoom('KNRT', 10000, 0).rules.memorizeMs).toBe(10000);
+    expect(createRoom('KNRT', 1234, 0).rules.memorizeMs).toBe(20000);
+  });
+});
+
+describe('one set', () => {
+  it('shows both players the same sixteen cards and no shared cards', () => {
+    const t = atMemorize();
+    const a = t.last('a', 'set.memorize');
+    expect(a.grid).toHaveLength(16);
+    expect(t.last('b', 'set.memorize').grid).toEqual(a.grid);
+    expect(a.hideAt).toBe(t.now + 5000);
+    expect(JSON.stringify(t.sent)).not.toContain('"shared"');
+  });
+
+  it('sends the three shared cards only once the grid is hidden', () => {
+    const t = atPick();
+    const pick = t.last('a', 'set.pick');
+    expect(pick.shared).toHaveLength(3);
+    expect(pick).toMatchObject({ set: 1, lockBy: t.now + 20000, youLocked: false, rivalLocked: false });
+    expect(t.last('a', 'set.memorize').grid.some((card) => pick.shared.includes(card))).toBe(false);
+    expect(Object.keys(pick)).not.toContain('grid');
+  });
+
+  it('tells only the rival that a player has locked, and not which tiles', () => {
+    const t = atPick();
+    t.lock('ann', [0, 1]);
+    expect(t.count('b', 'set.rivalLocked')).toBe(1);
+    expect(t.count('a', 'set.rivalLocked')).toBe(0);
+    expect(Object.keys(t.last('b', 'set.rivalLocked')).sort()).toEqual(['now', 'set', 't']);
+    expect(t.state.phase).toBe('pick');
+  });
+
+  it('reveals as soon as both players have locked', () => {
+    const t = atPick();
+    t.wait(2000);
+    t.lock('ann', [0, 1]);
+    t.wait(1000);
+    t.lock('bob', [2, 3]);
+    const result = t.last('a', 'set.result');
+    expect(t.last('b', 'set.result')).toEqual(result);
+    expect(result.picks).toEqual({ a: [0, 1], b: [2, 3] });
+    expect(result.grid).toEqual(t.last('a', 'set.memorize').grid);
+    expect(isValidPick(result.best)).toBe(true);
+    expect(t.state.phase).toBe('reveal');
+    expect(t.alarmAt).toBe(t.now + 6000);
+  });
+
+  it('ignores a lock sent while the cards are still face up', () => {
+    const t = atMemorize();
+    t.lock('ann', [0, 1]);
+    expect(t.count('b', 'set.rivalLocked')).toBe(0);
+    expect(t.state.locks.a).toBeNull();
+  });
+
+  it('ignores a lock for another set', () => {
+    const t = atPick();
+    t.lock('ann', [0, 1], 2);
+    expect(t.state.locks.a).toBeNull();
+  });
+
+  it('keeps the first lock when a player sends two', () => {
+    const t = atPick();
+    t.lock('ann', [0, 1]);
+    t.lock('ann', [5, 6]);
+    t.lock('bob', [2, 3]);
+    expect(t.last('a', 'set.result').picks.a).toEqual([0, 1]);
+    expect(t.count('b', 'set.rivalLocked')).toBe(1);
+  });
+
+  it('fills in missing picks when time runs out', () => {
+    const t = atPick();
+    t.lock('ann', [4, 9]);
+    t.tick();
+    const result = t.last('b', 'set.result');
+    expect(result.picks.a).toEqual([4, 9]);
+    expect(isValidPick(result.picks.b)).toBe(true);
+  });
+
+  it('gives equal hands to the faster lock', () => {
+    const t = atPick();
+    t.wait(1000);
+    t.lock('bob', [0, 1]);
+    t.wait(2000);
+    t.lock('ann', [0, 1]);
+    expect(t.last('a', 'set.result')).toMatchObject({ winner: 'b', reason: 'speed', score: { a: 0, b: 1 } });
+  });
+
+  it('replays the same set number after a dead heat and leaves the score alone', () => {
+    const t = atPick();
+    const firstGrid = t.last('a', 'set.memorize').grid;
+    t.lock('ann', [0, 1]);
+    t.lock('bob', [0, 1]);
+    expect(t.last('a', 'set.result')).toMatchObject({ winner: null, reason: 'dead-heat', score: { a: 0, b: 0 } });
+    t.tick();
+    expect(t.last('a', 'set.countdown').set).toBe(1);
+    t.tick();
+    expect(t.last('a', 'set.memorize').grid).not.toEqual(firstGrid);
+  });
+});
+
+describe('a whole match', () => {
+  const wonTwoNil = () => {
+    const t = atPick();
+    t.playSet('a');
+    t.toNextPick();
+    t.playSet('a');
+    return t;
+  };
+
+  it('moves to set 2 after the reveal', () => {
+    const t = atPick();
+    t.playSet('b');
+    expect(t.last('a', 'set.result')).toMatchObject({ winner: 'b', reason: 'hand', score: { a: 0, b: 1 } });
+    t.tick();
+    expect(t.last('a', 'set.countdown').set).toBe(2);
+  });
+
+  it('ends when a player has two sets', () => {
+    const t = wonTwoNil();
+    expect(t.last('b', 'set.result').score).toEqual({ a: 2, b: 0 });
+    expect(t.count('a', 'match.end')).toBe(0);
+    t.tick();
+    expect(t.last('a', 'match.end')).toMatchObject({ winner: 'a', forfeit: false });
+    expect(t.last('b', 'match.end')).toMatchObject({ winner: 'a', forfeit: false });
+    expect(Object.keys(t.last('a', 'match.end'))).not.toContain('rating');
+    expect(t.state.phase).toBe('over');
+    expect(t.alarmAt).toBe(t.now + ROOM_IDLE_MS);
+  });
+
+  it('starts again at nil all when both players ask for a rematch', () => {
+    const t = wonTwoNil();
+    t.tick();
+    t.say('bob', { t: 'rematch' });
+    expect(t.last('a', 'room.rematch').by).toBe('b');
+    expect(t.state.phase).toBe('over');
+    t.say('ann', { t: 'rematch' });
+    expect(t.last('b', 'set.countdown').set).toBe(1);
+    expect(t.state.score).toEqual({ a: 0, b: 0 });
+    expect(t.state.phase).toBe('countdown');
+  });
+
+  it('ignores a rematch request in the middle of a match', () => {
+    const t = atPick();
+    t.say('ann', { t: 'rematch' });
+    expect(t.count('b', 'room.rematch')).toBe(0);
+  });
+});
+
+describe('dropping out and coming back', () => {
+  it('tells the rival when a player leaves and returns', () => {
+    const t = atPick();
+    t.leave('bob');
+    expect(t.last('a', 'room.rival').connected).toBe(false);
+    t.join('bob');
+    expect(t.last('a', 'room.rival').connected).toBe(true);
+  });
+
+  it('shows the grid again to a player who returns while it is face up', () => {
+    const t = atMemorize();
+    const before = t.last('b', 'set.memorize');
+    t.leave('bob');
+    t.clear();
+    t.wait(1500);
+    t.join('bob');
+    expect(t.last('b', 'room.joined')).toMatchObject({ seat: 'b', rivalConnected: true });
+    expect(t.last('b', 'set.memorize')).toMatchObject({ grid: before.grid, hideAt: before.hideAt });
+  });
+
+  it('gives a player who returns during the pick the shared cards, their lock state and never the grid', () => {
+    const t = atPick();
+    t.lock('bob', [2, 3]);
+    t.leave('bob');
+    t.clear();
+    t.join('bob');
+    expect(t.last('b', 'set.pick')).toMatchObject({ youLocked: true, rivalLocked: false });
+    expect(t.count('b', 'set.memorize')).toBe(0);
+    expect(JSON.stringify(t.sent.b)).not.toContain('"grid"');
+    expect(JSON.stringify(t.sent.b)).not.toContain('"tiles"');
+  });
+
+  it('shows the result again to a player who returns during the reveal', () => {
+    const t = atPick();
+    t.playSet('a');
+    t.leave('bob');
+    t.clear();
+    t.join('bob');
+    expect(t.last('b', 'set.result').winner).toBe('a');
+  });
+
+  it('forfeits the match for a player who is away for a whole set', () => {
+    const t = atPick();
+    t.playSet('a');
+    t.leave('bob');
+    t.toNextPick();
+    t.lock('ann', [0, 1]);
+    t.tick();
+    expect(t.last('a', 'match.end')).toMatchObject({ winner: 'a', forfeit: true });
+    expect(t.state.phase).toBe('over');
+  });
+
+  it('does not forfeit a player who was away only briefly', () => {
+    const t = atMemorize();
+    t.leave('bob');
+    t.tick();
+    t.join('bob');
+    t.tick();
+    expect(isValidPick(t.last('a', 'set.result').picks.b)).toBe(true);
+    expect(t.count('a', 'match.end')).toBe(0);
+  });
+
+  it('closes the room when both players are away for a whole set', () => {
+    const t = atPick();
+    t.playSet('a');
+    t.leave('ann');
+    t.leave('bob');
+    t.toNextPick();
+    t.tick();
+    expect(t.state.phase).toBe('closed');
+    expect(t.alarmAt).toBeNull();
+  });
+});
+
+describe('housekeeping', () => {
+  it('closes a room nobody joins', () => {
+    const t = new Table();
+    t.join('ann');
+    t.tick();
+    expect(t.last('a', 'room.closed').reason).toBe('expired');
+    expect(t.state.phase).toBe('closed');
+    expect(t.alarmAt).toBeNull();
+  });
+
+  it('answers a ping with the same number', () => {
+    const t = new Table();
+    t.join('ann');
+    t.say('ann', { t: 'ping', sent: 42 });
+    expect(t.last('a', 'pong').sent).toBe(42);
+  });
+
+  it('ignores messages from someone who is not seated', () => {
+    const t = seated();
+    t.clear();
+    t.say('zed', { t: 'ping', sent: 1 });
+    expect(t.sent).toEqual({ a: [], b: [] });
+  });
+
+  it('stamps every message with the server clock', () => {
+    const t = atPick();
+    t.playSet('a');
+    const all = [...t.sent.a, ...t.sent.b];
+    expect(all.length).toBeGreaterThan(8);
+    expect(all.every((message) => Number.isFinite(message.now))).toBe(true);
+  });
+});

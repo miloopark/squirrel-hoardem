@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Squirrel Hoard'em</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Pixelify+Sans:wght@400;700&display=swap">
+<style>
+/* Plan: a daylight forest floor on one pixel grid. The burial of the cards is the single loud moment; everything else holds still. */
+:root{--meadow:#6FBF4B;--pine:#2E6B3A;--loam:#3A2618;--soil:#6B4426;--dirt:#B8773F;--birch:#FFF6DE;--acorn:#F4B23A;--toadstool:#E2443B;--jay:#3F8FE0;
+  --font:'Pixelify Sans','Trebuchet MS',Verdana,sans-serif;--u:3px;--c:4px;color-scheme:light}
+html,body{height:100%;margin:0}
+body{background:var(--meadow) 0 0/192px 192px;image-rendering:pixelated;color:var(--loam);font:400 18px/1.25 var(--font);-webkit-font-smoothing:none;-webkit-tap-highlight-color:transparent;user-select:none;-webkit-user-select:none}
+canvas{image-rendering:pixelated;display:block}
+p,h1,h2,ol{margin:0}
+#app{height:100%;max-width:460px;margin:0 auto}
+.screen{display:none;height:100%;box-sizing:border-box;flex-direction:column;gap:6px;padding:10px 16px;overflow-y:auto}
+.screen>*{flex:none}
+.screen.on{display:flex}
+/* pixel box: four offset shadows draw an outline with the corner pixels missing; a fifth is the lip underneath */
+.box{background:var(--birch);margin:var(--u) var(--u) calc(var(--u)*2);box-shadow:0 calc(var(--u)*-1) 0 0 var(--loam),var(--u) 0 0 0 var(--loam),calc(var(--u)*-1) 0 0 0 var(--loam),0 var(--u) 0 0 var(--loam),0 calc(var(--u)*2) 0 0 var(--lip,var(--pine))}
+.btn{font:700 22px/1 var(--font);color:var(--loam);background:var(--acorn);border:0;padding:13px 18px;cursor:pointer;margin:var(--u) var(--u) calc(var(--u)*2);
+  box-shadow:inset 0 var(--u) 0 0 #FFE08A,inset 0 calc(var(--u)*-1) 0 0 #C9871F,0 calc(var(--u)*-1) 0 0 var(--loam),var(--u) 0 0 0 var(--loam),calc(var(--u)*-1) 0 0 0 var(--loam),0 var(--u) 0 0 var(--loam),0 calc(var(--u)*2) 0 0 var(--loam)}
+.btn:active:not(:disabled){transform:translateY(var(--u));box-shadow:inset 0 var(--u) 0 0 #FFE08A,inset 0 calc(var(--u)*-1) 0 0 #C9871F,0 calc(var(--u)*-1) 0 0 var(--loam),var(--u) 0 0 0 var(--loam),calc(var(--u)*-1) 0 0 0 var(--loam),0 var(--u) 0 0 var(--loam)}
+.btn:disabled{background:#D9CDA8;color:#8B7B5E;cursor:default;box-shadow:0 calc(var(--u)*-1) 0 0 var(--loam),var(--u) 0 0 0 var(--loam),calc(var(--u)*-1) 0 0 0 var(--loam),0 var(--u) 0 0 var(--loam),0 calc(var(--u)*2) 0 0 var(--loam)}
+.btn.plain{background:var(--birch);font-weight:400;font-size:18px;padding:10px 14px;box-shadow:0 calc(var(--u)*-1) 0 0 var(--loam),var(--u) 0 0 0 var(--loam),calc(var(--u)*-1) 0 0 0 var(--loam),0 var(--u) 0 0 var(--loam),0 calc(var(--u)*2) 0 0 var(--pine)}
+:focus-visible{outline:var(--u) solid var(--jay);outline-offset:calc(var(--u)*2)}
+.small{font-size:15px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<div id="app">
+
+<!-- ───────── Home ───────── -->
+<style>
+#home{gap:10px;padding-top:16px}
+#home .top{display:flex;align-items:flex-end;gap:12px}
+#logo{width:265px;height:50px}
+@media (max-width:380px){#logo{width:212px;height:40px}}
+#home h1{position:absolute;left:-9999px}
+#home .lede{font-size:20px;max-width:22em}
+#demo{display:flex;align-items:flex-end;gap:calc(var(--c)*1);padding:calc(var(--c)*2);background:var(--soil);width:max-content;max-width:100%;box-sizing:border-box}
+#demo canvas.card{width:calc(var(--c)*15);height:calc(var(--c)*20)}
+#mascot{width:64px;height:64px;margin-left:8px}
+.stats{display:flex;gap:0}
+.stats div{flex:1;padding:8px 10px}
+.stats div+div{border-left:var(--u) solid var(--loam)}
+.stats b{display:block;font-size:26px;line-height:1}
+.seg{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.seg .opts{display:flex}
+.seg label{position:relative}
+.seg input{position:absolute;opacity:0;inset:0;margin:0;cursor:pointer}
+.seg label span{display:block;padding:7px 13px;background:var(--birch);box-shadow:inset 0 0 0 var(--u) var(--loam);margin-right:calc(var(--u)*-1)}
+.seg input:checked+span{background:var(--loam);color:var(--birch)}
+.seg input:focus-visible+span{outline:var(--u) solid var(--jay);outline-offset:var(--u)}
+#home ol{padding-left:1.4em;display:grid;gap:3px;font-size:16px}
+.join{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.join input{font:700 22px/1 var(--font);width:5.4em;padding:9px 8px;border:0;text-transform:uppercase;letter-spacing:.12em;color:var(--loam)}
+#homeError{color:#9B1C12;min-height:1.2em}
+#home .foot{margin-top:auto;flex:none;display:flex;justify-content:space-between;align-items:center;gap:8px;padding-bottom:6px}
+</style>
+<section id="home" class="screen on">
+  <div class="top"><canvas id="logo" width="53" height="10" aria-hidden="true"></canvas><canvas id="mascot" width="16" height="16" aria-hidden="true"></canvas></div>
+  <h1>Squirrel Hoard'em</h1>
+  <p class="lede">Sixteen cards get buried. Remember where the good ones are.</p>
+  <p class="small">You are playing as <b id="myName"></b>.</p>
+  <div id="demo" class="box" aria-hidden="true"></div>
+  <button class="btn" id="friend">Play a friend</button>
+  <form id="joinForm" class="join">
+    <label for="codeIn">Have a code?</label>
+    <input id="codeIn" class="box" maxlength="4" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="KNRT">
+    <button class="btn plain" type="submit">Join</button>
+  </form>
+  <p id="homeError" class="small" role="alert"></p>
+  <div class="seg" role="radiogroup" aria-label="Memorize window">
+    <span>Memorize for</span>
+    <div class="opts">
+      <label><input type="radio" name="win" id="win5" value="5"><span>5 s</span></label>
+      <label><input type="radio" name="win" id="win10" value="10"><span>10 s</span></label>
+      <label><input type="radio" name="win" id="win20" value="20" checked><span>20 s</span></label>
+    </div>
+    <span class="small">For rooms you make and for practice.</span>
+  </div>
+  <button class="btn plain" id="play">Practice against the House</button>
+  <ol>
+    <li>Memorize 16 cards before they are buried.</li>
+    <li>Three shared cards turn up on the stump.</li>
+    <li>Dig up two from memory. Best five-card hand takes the set; two sets win.</li>
+  </ol>
+  <div class="foot"><span class="small">Early build. Friend rooms are live; the House is simulated.</span><button class="btn plain" id="mute" aria-pressed="false">Sound on</button></div>
+</section>
+
+<!-- ───────── Search and versus ───────── -->
+<style>
+#search,#versus{align-items:center;justify-content:center;gap:18px;text-align:center}
+#search canvas{width:96px;height:96px;animation:hop .4s steps(2) infinite}
+@keyframes hop{50%{transform:translateY(-9px)}}
+#search h2,#versus h2,#end h2{font:700 30px/1.1 var(--font)}
+.duel{display:grid;gap:10px;width:100%}
+.duel .side{display:flex;align-items:center;gap:14px;padding:12px 14px;text-align:left}
+.duel canvas{width:64px;height:64px;flex:none}
+.duel .side div{display:grid;gap:2px;min-width:0}
+.duel .side b{font-size:22px;overflow-wrap:anywhere}
+.duel .vs{font:700 26px/1 var(--font)}
+.flip{transform:scaleX(-1)}
+</style>
+<section id="search" class="screen">
+  <canvas id="searchSq" width="16" height="16" aria-hidden="true"></canvas>
+  <h2>Finding a rival</h2>
+  <p id="searchNote" aria-live="polite">Looking near your rating</p>
+  <button class="btn plain" id="cancel">Cancel search</button>
+</section>
+<section id="versus" class="screen">
+  <h2>Rival found</h2>
+  <div class="duel">
+    <div class="side box"><canvas id="vsThem" class="flip" width="16" height="16" aria-hidden="true"></canvas><div><b id="vsName"></b><span class="small" id="vsThemMeta"></span></div></div>
+    <span class="vs">vs</span>
+    <div class="side box"><canvas id="vsMe" width="16" height="16" aria-hidden="true"></canvas><div><b>You</b><span class="small" id="vsMeMeta"></span></div></div>
+  </div>
+  <p>First to 2 sets</p>
+</section>
+
+<!-- ───────── Friend room ───────── -->
+<style>
+#room{align-items:center;justify-content:center;gap:14px;text-align:center}
+#room canvas{width:96px;height:96px}
+#room h2{font:700 28px/1.1 var(--font)}
+.code{font:700 52px/1 var(--font);letter-spacing:.14em;padding:14px 18px 14px 26px}
+#room .row{display:flex;gap:10px;flex-wrap:wrap;justify-content:center}
+#roomLink{overflow-wrap:anywhere;max-width:100%}
+</style>
+<section id="room" class="screen">
+  <canvas id="roomSq" width="16" height="16" aria-hidden="true"></canvas>
+  <h2>Waiting for your friend</h2>
+  <p>Give them this code</p>
+  <div class="code box" id="roomCode" aria-label="Room code"></div>
+  <p class="small" id="roomLink"></p>
+  <div class="row"><button class="btn" id="copyLink">Copy link</button><button class="btn plain" id="leaveRoom">Leave room</button></div>
+</section>
+
+<!-- ───────── Match ───────── -->
+<style>
+#match{gap:6px}
+.plank{display:flex;align-items:center;gap:10px;padding:4px 10px;min-height:40px}
+.plank canvas.av{width:32px;height:32px;flex:none}
+.plank .who{flex:1;min-width:0;display:grid}
+.plank .who b{font-size:18px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.plank .who span{font-size:15px;line-height:1.1;overflow-wrap:anywhere}
+.pips{display:flex;gap:4px}
+.pips canvas{width:16px;height:18px}
+.who i{display:inline-block;width:10px;height:10px;margin-right:6px;box-shadow:0 0 0 2px var(--loam)}
+#quit{font:700 16px/1 var(--font);width:26px;height:26px;padding:0;border:0;background:none;color:var(--loam);cursor:pointer}
+.plank .btn{margin-right:0;padding:9px 12px;font-size:20px;white-space:nowrap}
+@media (max-width:380px){.plank .btn{font-size:17px;padding:10px 9px}}
+#stump{display:flex;justify-content:center;gap:var(--c);padding:5px 12px;background:#E3B878;align-self:center;--lip:#8F5529}
+#stump canvas{width:calc(var(--c)*15);height:calc(var(--c)*20)}
+#track{position:relative;height:22px;margin:0 var(--u)}
+#track.off{visibility:hidden}
+#track::before{content:'';position:absolute;left:0;right:0;top:9px;height:6px;background:var(--soil);box-shadow:0 0 0 var(--u) var(--loam)}
+#run{position:absolute;left:0;top:9px;height:6px;width:0;background:var(--acorn)}
+#runner{position:absolute;top:-10px;left:0;width:32px;height:32px}
+#secs{position:absolute;right:0;top:-2px;min-width:30px;text-align:center;font:700 18px/26px var(--font);background:var(--birch);box-shadow:0 0 0 var(--u) var(--loam)}
+#status{min-height:44px;display:grid;align-content:center;text-align:center}
+#status b{font-size:22px;line-height:1.05}
+#status span{font-size:15px}
+#patch{display:grid;grid-template-columns:repeat(4,calc(var(--c)*15));gap:var(--c);padding:calc(var(--c)*1.5);background:var(--soil);align-self:center}
+.tile{position:relative;width:calc(var(--c)*15);height:calc(var(--c)*20);padding:0;border:0;background:none;cursor:pointer;font:inherit;color:inherit}
+.tile canvas.face{width:100%;height:100%}
+.tile:disabled{cursor:default}
+.tile.mine::before{content:'';position:absolute;inset:calc(var(--c)*-1);border:var(--c) solid var(--acorn);pointer-events:none}
+.tile.theirs::after{content:'';position:absolute;inset:0;border:var(--c) solid var(--jay);pointer-events:none}
+.tile .pin{position:absolute;right:calc(var(--c)*-2);top:calc(var(--c)*-3);width:calc(var(--c)*8);height:calc(var(--c)*9);display:none;pointer-events:none}
+.tile.mine .pin{display:block}
+.tile .best{position:absolute;left:50%;bottom:calc(var(--c)*-1);transform:translateX(-50%);background:var(--loam);color:var(--birch);font-size:13px;line-height:1;padding:2px 5px;display:none;white-space:nowrap}
+.tile.top .best{display:block}
+.tile.sink canvas.face{animation:sink .28s steps(4) both}
+.tile.rise canvas.face{animation:rise .28s steps(4) both}
+@keyframes sink{0%{transform:scaleY(1)}60%{transform:scaleY(.15) translateY(40%)}100%{transform:scaleY(1)}}
+@keyframes rise{0%{transform:scaleX(1)}50%{transform:scaleX(.1)}80%{transform:scaleX(1.12)}100%{transform:scaleX(1)}}
+.tile.sink::after{content:'';position:absolute;left:50%;top:50%;width:var(--c);height:var(--c);background:transparent;border:0;inset:auto;left:50%;top:60%;
+  box-shadow:calc(var(--c)*-6) calc(var(--c)*-2) 0 var(--dirt),calc(var(--c)*6) calc(var(--c)*-3) 0 var(--dirt),calc(var(--c)*-4) calc(var(--c)*-7) 0 #8F5529,calc(var(--c)*4) calc(var(--c)*-8) 0 var(--dirt);animation:puff .32s steps(4) both}
+@keyframes puff{0%{transform:scale(.3);opacity:1}100%{transform:scale(1.5) translateY(calc(var(--c)*-3));opacity:0}}
+</style>
+<section id="match" class="screen">
+  <div class="plank box"><canvas class="av flip" id="themAv" width="16" height="16" aria-hidden="true"></canvas>
+    <div class="who"><b id="themName"></b><span id="themLine" aria-live="polite"></span></div><div class="pips" id="themPips" role="img"></div><button id="quit" aria-label="Quit match">x</button></div>
+  <div id="stump" class="box" aria-label="Shared cards"></div>
+  <div id="track" aria-hidden="true"><div id="run"></div><canvas id="runner" width="16" height="16"></canvas><div id="secs">20</div></div>
+  <div id="status" aria-live="polite"><b id="headline">Get ready</b><span id="subline"></span></div>
+  <div id="patch" class="box" role="group" aria-label="Sixteen tiles"></div>
+  <div class="plank box"><canvas class="av" id="meAv" width="16" height="16" aria-hidden="true"></canvas>
+    <div class="who"><b>You</b><span id="meLine"></span></div><div class="pips" id="mePips" role="img"></div>
+    <button class="btn" id="lock" disabled>Pick 2 tiles</button></div>
+</section>
+
+<!-- ───────── Match end ───────── -->
+<style>
+#end{align-items:center;justify-content:center;gap:16px;text-align:center}
+#end canvas{width:96px;height:96px}
+#end .tally{display:flex;width:100%}
+#end .tally div{flex:1;padding:10px 6px}
+#end .tally div+div{border-left:var(--u) solid var(--loam)}
+#end .tally b{display:block;font-size:28px;line-height:1}
+#end .row{display:flex;gap:10px;flex-wrap:wrap;justify-content:center}
+</style>
+<section id="end" class="screen">
+  <canvas id="endSq" width="16" height="16" aria-hidden="true"></canvas>
+  <h2 id="endTitle"></h2>
+  <p id="endNote"></p>
+  <p id="endSets"></p>
+  <div class="row"><button class="btn" id="again">Play again</button><button class="btn plain" id="homeBtn">Home</button></div>
+</section>
+</div>
+
+<script type="module" src="/app.js"></script>
+</body>
+</html>
