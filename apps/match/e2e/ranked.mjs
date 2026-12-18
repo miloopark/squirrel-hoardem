@@ -60,8 +60,12 @@ async function bestTiles(grid, shared) {
   return { best, worst };
 }
 
+// Start from an empty database, so the numbers below are exact.
+assert.equal((await fetch(`${LOCAL_SUPABASE_URL}/local/reset`, { method: 'POST' })).status, 204);
+
 // The stand-in keeps Supabase's rule about keys, so the Worker is held to it too.
-assert.equal((await database('leaderboard', { p_kind: 'rating', p_limit: 5 }, { apikey: LOCAL_SECRET_KEY, Authorization: `Bearer ${LOCAL_SECRET_KEY}` })).status, 401);
+assert.equal((await database('leaderboard', { p_kind: 'rating', p_limit: 5 }, { apikey: LOCAL_PUBLISHABLE_KEY, Authorization: `Bearer ${LOCAL_SECRET_KEY}` })).status, 401);
+assert.equal((await database('leaderboard', { p_kind: 'rating', p_limit: 5 }, { apikey: LOCAL_PUBLISHABLE_KEY, Authorization: `Bearer ${LOCAL_PUBLISHABLE_KEY}` })).status, 200);
 const FAKE = { p_match_id: randomUUID(), p_player_a: randomUUID(), p_player_b: randomUUID(), p_sets_a: 2, p_sets_b: 0, p_forfeit: false, p_memorize_ms: 20000 };
 // a browser, signed in or not, cannot record a match
 assert.equal((await database('record_match', { ...FAKE, p_winner: FAKE.p_player_a }, { apikey: LOCAL_PUBLISHABLE_KEY })).status, 401);

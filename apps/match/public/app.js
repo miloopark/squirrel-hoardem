@@ -92,8 +92,9 @@ addEventListener('resize', fitTiles); fitTiles();
   document.body.style.backgroundImage = 'url(' + cv.toDataURL() + ')'; })();
 
 // ── Home ──
-for (const id of ['mascot', 'searchSq', 'roomSq', 'endSq', 'runner']) drawSquirrel($(id), store.look);
-$('myName').textContent = store.name;
+/** Draws this player's name and squirrel wherever the home, waiting and end screens show them. */
+function paintMe() { for (const id of ['mascot', 'searchSq', 'roomSq', 'endSq', 'runner']) drawSquirrel($(id), store.look); $('myName').textContent = store.name; }
+paintMe();
 $('win' + store.window).checked = true;
 const paintMute = () => { $('mute').textContent = store.muted ? 'Sound off' : 'Sound on'; $('mute').setAttribute('aria-pressed', store.muted); };
 paintMute();
@@ -103,7 +104,7 @@ const demoCards = [3, 15, 44, 35];
 let demoUp = true;
 demoCards.forEach((card) => { const cv = cardCanvas(); drawCard(cv, card); $('demo').appendChild(cv); });
 setInterval(() => { if (!$('home').classList.contains('on')) return; demoUp = !demoUp; [...$('demo').children].forEach((cv, i) => setTimeout(() => (demoUp ? drawCard(cv, demoCards[i]) : drawMound(cv, TILE_LETTERS[i])), i * 90)); }, 2600);
-function goHome(error = '') { stopTable(); leaveQueue(); if (location.pathname !== '/') history.replaceState(null, '', '/'); $('homeError').textContent = error; show('home'); }
+function goHome(error = '') { stopTable(); leaveQueue(); refreshProfile(); if (location.pathname !== '/') history.replaceState(null, '', '/'); $('homeError').textContent = error; show('home'); }
 
 // ── The table: the match screen, driven the same way by a friend room or by practice ──
 const T = { tiles: [], sharedCv: [], picks: [], faceUp: false, picking: false, onLock: null, start: 0, end: 0, lastTick: -1, timers: [], rivalName: '' };
@@ -203,8 +204,8 @@ function showResult(r) {
     else { $('lock').disabled = true; $('lock').textContent = 'Next up soon'; }
   }, 16 * 30 + 420);
 }
-function showEnd(won, note, sets, again) {
-  stopTable(); $('endTitle').textContent = won ? 'You won' : 'You lost'; $('endNote').textContent = note; $('endSets').textContent = sets;
+function showEnd(won, note, sets, again, rank = '') {
+  stopTable(); $('endTitle').textContent = won ? 'You won' : 'You lost'; $('endNote').textContent = note; $('endSets').textContent = sets; $('endRank').textContent = rank;
   $('again').textContent = again.label; $('again').disabled = false; $('again').onclick = again.action; show('end');
   tune(won ? [523, 659, 784, 1047] : [392, 349, 294], 0.12); $('again').focus({ preventScroll: true });
 }
@@ -238,29 +239,83 @@ function practice(seconds = store.window) {
 }
 $('play').addEventListener('click', () => practice());
 
+// ── Account: signing in is optional. `me` is the saved profile of a signed-in player, or null for a guest ──
+let account = null, me = null;
+function paintAccount(problem = '') {
+  $('signIn').hidden = !account || Boolean(me); $('signOut').hidden = !me;
+  $('accountLine').textContent = problem || (!account ? '' : me ? 'Rating ' + me.rating + '. Streak ' + me.streak + ', best ' + me.best_streak + '.' : 'Sign in to save your streak and get on the leaderboard.');
+}
+/** Asks who is signed in and what their standing is now. A signed-in player plays under their saved name and squirrel. */
+async function refreshProfile() {
+  if (!account) return;
+  try {
+    me = (await account.token()) ? await account.loadProfile(store.name, store.look) : null;
+  } catch (e) { me = null; return paintAccount('Your profile could not be loaded. You can still play as a guest.'); }
+  if (me) { store.name = me.handle; store.look = me.look; save(); paintMe(); }
+  paintAccount();
+}
+$('signIn').addEventListener('click', async () => { $('signIn').disabled = true; try { await account.signIn(); } catch (e) { $('signIn').disabled = false; paintAccount('Sign-in could not start. Try again.'); } });
+$('signOut').addEventListener('click', async () => { try { await account.signOut(); } catch (e) {} await refreshProfile(); });
+import('./account.js').then((module) => { account = module; account.onChange(refreshProfile); return refreshProfile(); }).catch(() => paintAccount());
+
+// ── Leaderboard: anyone can read it ──
+async function showBoard() {
+  stopTable(); show('board');
+  const kind = document.querySelector('input[name=board]:checked').value;
+  $('boardNote').textContent = 'Loading.'; $('boardRows').replaceChildren();
+  let rows;
+  try { rows = await (account ?? await import('./account.js')).leaderboard(kind); } catch (e) { $('boardNote').textContent = 'The leaderboard could not be loaded. Try again in a moment.'; return; }
+  if (!$('board').classList.contains('on') || document.querySelector('input[name=board]:checked').value !== kind) return; // moved on meanwhile
+  $('boardNote').textContent = rows.length ? (me ? '' : 'Sign in and win a rival match to get on here.') : 'Nobody is on the ladder yet. Sign in and win a rival match to be first.';
+  $('boardRows').replaceChildren(...rows.map((row) => {
+    const item = document.createElement('li'); item.className = 'box' + (me && row.handle === me.handle ? ' you' : '');
+    const place = document.createElement('span'); place.className = 'place'; place.textContent = row.rank;
+    const face = document.createElement('canvas'); face.width = 16; face.height = 16; face.setAttribute('aria-hidden', 'true'); drawSquirrel(face, row.look);
+    const name = document.createElement('b'); name.textContent = row.handle;
+    const score = document.createElement('span'); score.className = 'score';
+    const main = document.createElement('span'), side = document.createElement('span'); side.className = 'small';
+    main.textContent = kind !== 'streak' ? row.rating : row.best_streak > 0 ? row.best_streak + ' in a row' : 'no streak yet';
+    side.textContent = kind === 'streak' ? 'rating ' + row.rating : row.wins + ' of ' + row.matches + ' won';
+    score.append(main, side); item.append(place, face, name, score); return item;
+  }));
+}
+$('boardBtn').addEventListener('click', showBoard);
+$('boardHome').addEventListener('click', () => goHome());
+document.querySelectorAll('input[name=board]').forEach((radio) => radio.addEventListener('change', showBoard));
+
 // ── Find a rival: the queue pairs two waiting players and names their match ──
 const VERSUS_MS = 1800, LADDER_SECONDS = 20;
-let queue = null;
-function leaveQueue() { if (!queue) return; const ws = queue; queue = null; try { ws.send(JSON.stringify({ t: 'queue.leave' })); } catch (e) {} try { ws.close(); } catch (e) {} }
-function showVersus(rival) {
+let queue = null, finding = 0; // finding counts searches, so one that was cancelled while starting up can tell
+function leaveQueue() { finding += 1; if (!queue) return; const ws = queue; queue = null; try { ws.send(JSON.stringify({ t: 'queue.leave' })); } catch (e) {} try { ws.close(); } catch (e) {} }
+function showVersus(rival, ranked) {
+  $('vsNote').textContent = ranked ? 'Ranked match. It counts for the leaderboard.' : me ? 'Casual match. Your rival is a guest, so it does not count.' : 'Casual match. Sign in to play for the leaderboard.';
   drawSquirrel($('vsThem'), rival.look); drawSquirrel($('vsMe'), store.look);
-  $('vsName').textContent = rival.name; $('vsThemMeta').textContent = ''; $('vsMeMeta').textContent = store.name;
+  $('vsName').textContent = rival.name; $('vsThemMeta').textContent = rival.rating === undefined ? 'Guest' : 'Rating ' + rival.rating + ', streak ' + rival.streak;
+  $('vsMeMeta').textContent = me ? store.name + ', rating ' + me.rating : store.name;
   show('versus'); tune([523, 659, 784], 0.09);
 }
-function findRival(note = '') {
+async function findRival(note = '') {
   wakeAudio(); leaveRoom(true); leaveQueue(); stopTable();
+  const search = finding;
   if (location.pathname !== '/') history.replaceState(null, '', '/');
   document.querySelector('#search h2').textContent = 'Finding a rival';
   $('searchNote').textContent = note || 'Looking for anyone who is digging right now.';
   $('cancel').onclick = () => goHome();
   show('search');
+  // A signed-in player's token goes to the queue in its first message, never in the address.
+  let token = null;
+  try { token = account ? await account.token() : null; } catch (e) {}
+  if (search !== finding) return; // cancelled while the token was being fetched
   const ws = new WebSocket(SERVER.replace(/^http/, 'ws') + '/api/queue/ws?pid=' + store.pid + '&name=' + encodeURIComponent(store.name) + '&look=' + store.look);
   queue = ws;
+  ws.addEventListener('open', () => { if (queue === ws) ws.send(JSON.stringify(token ? { t: 'queue.join', token } : { t: 'queue.join' })); });
   ws.addEventListener('message', (event) => {
     if (queue !== ws) return;
     const m = JSON.parse(event.data);
     queue = null; // every message from the queue is its last word
-    if (m.t === 'match.found') { showVersus(m.rival); enterRoom(m.matchId, 0, true); }
+    if (m.t === 'match.found') { showVersus(m.rival, m.ranked); enterRoom(m.matchId, 0, true); }
+    else if (m.t === 'queue.denied' && m.reason === 'signin') { Promise.resolve(account && account.signOut()).catch(() => {}).then(() => goHome('Your sign-in has run out. Sign in again, or play as a guest.')); }
+    else if (m.t === 'queue.denied') goHome('Your sign-in could not be checked just now. Try again in a moment.');
     else if (m.t === 'queue.empty') { $('searchNote').textContent = 'Nobody else is digging right now. The House sits in: practice, no points.'; later(() => practice(LADDER_SECONDS), 2400); }
     else goHome(m.t === 'room.closed' ? 'Find a rival is open in another tab.' : 'The queue sent something unexpected. Try again.');
   });
@@ -336,8 +391,15 @@ function onServer(m) {
     const again = net.ladder
       ? { label: 'Find another rival', action: () => findRival() }
       : { label: 'Rematch', action: () => { net && net.ws.send(JSON.stringify({ t: 'rematch' })); $('again').disabled = true; $('again').textContent = 'Waiting for ' + rival.name; } };
-    showEnd(won, note, 'Sets: ' + score.me + ' to ' + score.rival, again);
+    const rank = m.ranked ? 'Saving your result.' : !net.ladder ? '' : me ? 'Casual match. It did not count.' : 'Sign in to make your matches count.';
+    showEnd(won, note, 'Sets: ' + score.me + ' to ' + score.rival, again, rank);
     net.score = { a: 0, b: 0 }; net.over = net.ladder;
+  } else if (m.t === 'match.recorded') {
+    const gain = m.rating.after - m.rating.before;
+    $('endRank').textContent = 'Rating ' + m.rating.before + ' to ' + m.rating.after + ' (' + (gain >= 0 ? '+' : '') + gain + '). Streak ' + m.streak.after + '.';
+    refreshProfile();
+  } else if (m.t === 'match.unrecorded') {
+    $('endRank').textContent = 'This result could not be saved. Your rating is unchanged.';
   } else if (m.t === 'room.rematch') {
     if (m.by !== net.seat && !$('again').disabled) $('endNote').textContent = rival.name + ' wants a rematch.';
   } else if (m.t === 'room.closed') {

@@ -4,10 +4,12 @@
 //
 //   POST /rest/v1/rpc/<function>   runs a function as anon, a signed-in player or the server
 //   GET  /auth/v1/user             who a token belongs to
+//   POST /local/reset              empties every table (the stand-in only; Supabase has no such thing)
 //
 // Which role a request runs as follows Supabase's rules: the API key goes in the
-// `apikey` header; a player's token goes in `Authorization: Bearer`; an API key
-// sent as a bearer is refused.
+// `apikey` header; a player's token goes in `Authorization: Bearer`. An API key
+// sent as a bearer is refused, unless it is the very same key as in `apikey`,
+// which is what supabase-js sends for a browser that is not signed in.
 //
 //   node supabase/test/local-supabase.mjs        (listens on 127.0.0.1:54321)
 import { readFileSync, readdirSync } from 'node:fs';
@@ -39,7 +41,8 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 function whoIs(request) {
   const apikey = request.headers.apikey;
   if (apikey !== LOCAL_PUBLISHABLE_KEY && apikey !== LOCAL_SECRET_KEY) return { refuse: [401, 'Invalid API key'] };
-  const bearer = /^Bearer (.+)$/.exec(request.headers.authorization ?? '')?.[1];
+  let bearer = /^Bearer (.+)$/.exec(request.headers.authorization ?? '')?.[1];
+  if (bearer === apikey) bearer = undefined; // the key repeated as a bearer names no player
   if (bearer === undefined) return { role: apikey === LOCAL_SECRET_KEY ? 'service_role' : 'anon', uid: null };
   if (bearer.startsWith('sb_')) return { refuse: [401, 'Invalid JWT'] }; // an API key is not a token
   try {
@@ -79,6 +82,11 @@ const server = createServer(async (request, response) => {
   const url = new URL(request.url ?? '/', 'http://local');
   let body = '';
   for await (const chunk of request) body += chunk;
+
+  if (url.pathname === '/local/reset' && request.method === 'POST') {
+    await inTurn(() => pg.exec('truncate auth.users cascade'));
+    return reply(204);
+  }
 
   const who = whoIs(request);
   if (who.refuse) return reply(who.refuse[0], { message: who.refuse[1] });

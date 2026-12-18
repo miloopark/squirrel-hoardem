@@ -47,6 +47,14 @@ A browser can never record a result or change a rating. The tables have row-leve
 
 A leaderboard name is always one of the game's own squirrel names, with digits added when the name is taken. Nothing a player types is stored as a name.
 
+## A local stand-in
+
+`test/local-supabase.mjs` is a small server that runs these same files on an in-memory Postgres and answers the parts of Supabase's API the game uses, with Supabase's rules about keys. The end-to-end scripts in `apps/match/e2e` run against it, so signed-in play can be tested on one machine with no Supabase project and no Google sign-in. Its keys and tokens (`test/local-keys.mjs`) are made up and work nowhere else.
+
+```
+npm run supabase:local -w @hoardem/match
+```
+
 ## Tests
 
 ```
