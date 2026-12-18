@@ -11,6 +11,7 @@
     "build:site": "npm run build:client --silent && node scripts/build-site.mjs",
     "site": "node e2e/static-site.mjs",
     "e2e": "node e2e/friend-room.mjs",
+    "e2e:queue": "node e2e/queue.mjs",
     "e2e:browser": "node e2e/browser.mjs"
   },
   "dependencies": {

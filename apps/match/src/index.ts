@@ -2,31 +2,22 @@ import { DurableObject } from 'cloudflare:workers';
 import { type Rng, cryptoRng, parseClientMessage } from '@hoardem/engine';
 import { makeCode, normalizeCode } from './codes';
 import { originAllowed } from './origins';
+import { matchRoomName, readPlayer, timeScale } from './player';
 import { type PlayerInfo, type RoomEvent, type RoomState, createRoom, step } from './room';
 
-const MAX_NAME_LENGTH = 20;
-const LOOKS = 5;
+/** What the Worker (friend rooms) or the lobby (ladder matches) sends to make a room. */
+interface RoomOrder {
+  code: string;
+  memorizeMs: number;
+  ladder?: { a: PlayerInfo; b: PlayerInfo; joinMs: number };
+}
+
 const OPEN = 1;
 
-/** TIME_SCALE shortens every timer for tests. Anything outside (0, 1] means real time. */
-function timeScale(env: Env): number {
-  const scale = Number(env.TIME_SCALE);
-  return Number.isFinite(scale) && scale > 0 && scale <= 1 ? scale : 1;
-}
-
-/** Reads who is connecting from the socket address. Null if anything is missing or malformed. */
-function readPlayer(url: URL): PlayerInfo | null {
-  const pid = url.searchParams.get('pid') ?? '';
-  const name = (url.searchParams.get('name') ?? '').replace(/[^\p{L}\p{N} _.-]/gu, '').trim();
-  const look = Number(url.searchParams.get('look') ?? '0');
-  if (!/^[A-Za-z0-9_-]{8,64}$/.test(pid)) return null;
-  if (name.length < 1 || name.length > MAX_NAME_LENGTH) return null;
-  if (!Number.isInteger(look) || look < 0 || look >= LOOKS) return null;
-  return { pid, name, look };
-}
+export { Lobby } from './lobby-object';
 
 /**
- * One friend room. All the rules live in step() (see room.ts); this class only
+ * One room: a friend room or a ladder match. All the rules live in step() (see room.ts); this class only
  * connects it to the outside world: sockets in, messages out, an alarm for the
  * next deadline, and storage so the room survives being put to sleep.
  */
@@ -46,8 +37,8 @@ export class MatchRoom extends DurableObject<Env> {
 
     if (request.method === 'POST' && url.pathname === '/init') {
       if (room) return new Response('That code is in use', { status: 409 });
-      const { code, memorizeMs } = (await request.json()) as { code: string; memorizeMs: number };
-      const fresh = createRoom(code, memorizeMs, Date.now());
+      const { code, memorizeMs, ladder } = (await request.json()) as RoomOrder;
+      const fresh = createRoom(code, memorizeMs, Date.now(), ladder);
       const scale = timeScale(this.env);
       for (const timer of ['countdownMs', 'memorizeMs', 'pickMs', 'revealMs', 'deadHeatMs'] as const) {
         fresh.rules[timer] = Math.round(fresh.rules[timer] * scale);
@@ -156,8 +147,9 @@ function crossOrigin(origin: string | null): Record<string, string> {
   return origin ? { 'Access-Control-Allow-Origin': origin, Vary: 'Origin' } : {};
 }
 
-function roomFor(env: Env, code: string) {
-  return env.ROOM.get(env.ROOM.idFromName(code));
+/** The room object with this name: a friend room's code, or matchRoomName() of a ladder match. */
+function roomFor(env: Env, name: string) {
+  return env.ROOM.get(env.ROOM.idFromName(name));
 }
 
 export default {
@@ -195,7 +187,14 @@ export default {
       return Response.json({ error: 'Could not make a room. Try again.' }, { status: 503, headers: crossOrigin(origin) });
     }
 
-    // Join a room: GET /api/rooms/KNRT/ws?pid=...&name=...&look=...
+    // Find a rival: GET /api/queue/ws?pid=...&name=...&look=...
+    if (url.pathname === '/api/queue/ws') return env.LOBBY.get(env.LOBBY.idFromName('main')).fetch(request);
+
+    // Join the match the queue made: GET /api/matches/<match id>/ws?pid=...&name=...&look=...
+    const match = /^\/api\/matches\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\/ws$/.exec(url.pathname);
+    if (match) return roomFor(env, matchRoomName(match[1]!)).fetch(request);
+
+    // Join a friend room: GET /api/rooms/KNRT/ws?pid=...&name=...&look=...
     const socket = /^\/api\/rooms\/([^/]{1,16})\/ws$/.exec(url.pathname);
     if (socket) {
       const code = normalizeCode(socket[1]);
